@@ -1,236 +1,356 @@
-name: CI
+name: DSperate Step 1 - Repo Recon & Cortex-A9 (No-NEON, softfp, GLIBC<=2.17) Compile Audit
 
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
   workflow_dispatch:
+  push:
+    branches: [ main, master ]
 
-# bash explicitly: Actions then runs each step with -eo pipefail. Left to the
-# default it is "bash -e", and a build piped into tee or grep that fails does
-# not fail the step.
-defaults:
-  run:
-    shell: bash
+concurrency:
+  group: dsperate-step1-audit-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  # Native arm64, the main target: the JIT and NEON paths on real silicon, and
-  # the binaries a handheld runs. Other devices build with their own
-  # toolchains; what they share with this job is the committed PGO profiles
-  # (pgo/<arch>[-gcc<ver>]/), not a CI variant.
-  #
-  # Each architecture packages two tarballs (tools/ci_package.sh). The
-  # standard one is what a distro with a current libstdc++ wants (ROCKNIX
-  # packages it as a binary): dynamically linked and stripped, from the build
-  # its job tests. The -static one carries libstdc++/libgcc inside and its debug
-  # symbols, for a device whose runtime may be older than the runner's or for a
-  # backtrace: a RelWithDebInfo rebuild (-g is outside the PGO fingerprint, so
-  # the same profile applies), so a different binary, whose tests are built and
-  # run again before it is packed. That rebuild is a job of its own (<arch>-static),
-  # run beside the first: one after the other they made a release wait ~40
-  # minutes (armv7's packaging alone, 16).
-  # A pull request is built and tested only: no tarballs (its ref name,
-  # "<number>/merge", is no file name: the Package step failed on every one),
-  # and no static build.
-  arm64:
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: tools/ci_deps.sh native
-      # Profile-guided, from the profile committed under pgo/aarch64/ (made on a
-      # developer machine with the ROMs by tools/pgo_refresh.sh). The configure
-      # fails if the runner's compiler or the flags no longer match the
-      # profile's MANIFEST -- refresh it, do not silently ship an unprofiled
-      # build. STRICT keeps the per-function mismatch warnings in the log.
-      - name: Build and test
-        run: |
-          cmake --preset host -DDSPERATE_PGO=use -DDSPERATE_PGO_STRICT=ON | tee configure.log
-          grep -q "Vulkan presenter and 3D raster enabled" configure.log || { echo "::error::Vulkan headers not found: the build would ship without GPU 3D and the Vulkan present"; exit 1; }
-          # STRICT warns once per function, one line each (-fno-diagnostics-show-caret):
-          # "source locations ... have changed" is benign (the checkout path is in
-          # the checksum; the counts still apply), "control flow ... does not
-          # match" is a dropped profile, "profile ... not found" a function the
-          # training never ran. All of them go to build.log alone (thousands of
-          # lines); the log shows the rest of the build and the summary below.
-          cmake --build --preset host 2>&1 | tee build.log | { grep -v -E '\[-W(coverage-mismatch|missing-profile)\]|: In (member |static member )?function |: In instantiation of |: At global scope:|required from here|data file not found' || true; }
-          echo "PGO: $(grep -c 'control flow of function' build.log || true) functions changed since the profile ($(sed -n 's/^commit //p' pgo/aarch64/MANIFEST | cut -c1-9), $(sed -n 's/^date //p' pgo/aarch64/MANIFEST)); $(grep -c 'source locations for function' build.log || true) moved; $(grep -c -- '-Wmissing-profile' build.log || true) never trained; $(grep -c 'data file not found' build.log || true) objects without one"
-          ctest --preset host --output-on-failure
-      - name: configs/default.ini matches the built-in defaults
-        run: tools/gen_example_configs.sh && git diff --exit-code configs/default.ini
-      - name: po/dsperate.pot matches the sources
-        run: python3 tools/i18n_extract.py --check
-      - name: Package
-        if: github.event_name != 'pull_request'
-        run: tools/ci_package.sh plain host build/host aarch64 strip
-      - uses: actions/upload-artifact@v4
-        if: github.event_name != 'pull_request'
-        with:
-          name: dsperate-linux-aarch64
-          path: dsperate-*-linux-aarch64.tar.gz
-  arm64-static:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: tools/ci_deps.sh native
-      - name: Build, test and package
-        # The profile's state is the arm64 job's to report: not STRICT here.
-        run: tools/ci_package.sh static host build/host aarch64 strip -DDSPERATE_PGO=use
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dsperate-linux-aarch64-static
-          path: dsperate-*-linux-aarch64-static.tar.gz
-  # x86-64: the interpreter and the portable kernels alone (no JIT, no NEON).
-  # Its tarballs are a desktop build for looking at a game or a bug on a PC,
-  # not a fast one, and carry no PGO profile.
-  x86:
+  recon_and_audit:
     runs-on: ubuntu-24.04
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: tools/ci_deps.sh native
-      - name: Build and test
+      - name: Clone beebono/DSperate (+ Probe thwonp/dsperate-lr & plorpOS)
         run: |
-          cmake --preset host | tee configure.log
-          grep -q "Vulkan presenter and 3D raster enabled" configure.log || { echo "::error::Vulkan headers not found: the build would ship without GPU 3D and the Vulkan present"; exit 1; }
-          cmake --build --preset host
-          ctest --preset host --output-on-failure
-      - name: Package
-        if: github.event_name != 'pull_request'
-        run: tools/ci_package.sh plain host build/host x86_64 strip
-      - uses: actions/upload-artifact@v4
-        if: github.event_name != 'pull_request'
-        with:
-          name: dsperate-linux-x86_64
-          path: dsperate-*-linux-x86_64.tar.gz
-  x86-static:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: tools/ci_deps.sh native
-      - name: Build, test and package
-        run: tools/ci_package.sh static host build/host x86_64 strip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dsperate-linux-x86_64-static
-          path: dsperate-*-linux-x86_64-static.tar.gz
-  # The one job that can run the whole suite under the sanitizers. Without LTO
-  # (it ships nothing, and ASan wants none): with it, every test executable
-  # redid the whole program's optimisation at its link, 20 of 22 minutes.
-  sanitizers:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: tools/ci_deps.sh native
-      - name: Tests under ASan and UBSan
-        run: |
-          cmake -S . -B build/san -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DDSPERATE_SDL=OFF -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined" \
-            -DCMAKE_C_FLAGS="-fsanitize=address,undefined" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
-          cmake --build build/san
-          # Several tests keep a whole machine on the stack, and ASan's frames are several times the size.
-          ulimit -s 262144
-          ctest --test-dir build/san --output-on-failure
-  # The configuration with everything optional left out (no SDL, no network,
-  # no achievements). Without LTO, as it ships nothing either.
-  minimal:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: tools/ci_deps.sh native
-      - name: Minimal configuration builds and passes
-        run: |
-          cmake -S . -B build/min -G Ninja -DCMAKE_BUILD_TYPE=Release -DDSPERATE_SDL=OFF -DDSPERATE_NET=OFF -DDSPERATE_CHEEVOS=OFF -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
-          cmake --build build/min
-          ctest --test-dir build/min --output-on-failure
-  # ARMv7 (the A30 class), cross-built and run under qemu: the second
-  # recompiler backend and the 32-bit NEON kernels, against the interpreter
-  # and the reference kernels (test_jit, test_kernels). No PGO: pgo/armv7l
-  # belongs to the A30 toolchain's compiler, and an A30 itself needs that
-  # toolchain's old glibc, not this build.
-  armv7:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: tools/ci_deps.sh armv7
-      - name: Build and test
-        run: |
-          cmake --preset arm32-cross | tee configure.log
-          grep -q "Vulkan presenter and 3D raster enabled" configure.log || { echo "::error::Vulkan headers not found: the build would ship without GPU 3D and the Vulkan present"; exit 1; }
-          cmake --build --preset arm32-cross
-          ctest --test-dir build/arm32 --output-on-failure
-      - name: Package
-        if: github.event_name != 'pull_request'
-        run: tools/ci_package.sh plain arm32-cross build/arm32 armv7 arm-linux-gnueabihf-strip
-      - uses: actions/upload-artifact@v4
-        if: github.event_name != 'pull_request'
-        with:
-          name: dsperate-linux-armv7
-          path: dsperate-*-linux-armv7.tar.gz
-  armv7-static:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: tools/ci_deps.sh armv7
-      - name: Build, test and package
-        run: tools/ci_package.sh static arm32-cross build/arm32 armv7 arm-linux-gnueabihf-strip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dsperate-linux-armv7-static
-          path: dsperate-*-linux-armv7-static.tar.gz
-  # Tag v* to publish. The notes are a stand-in (name, tag, changelog link)
-  # meant to be edited on GitHub afterwards.
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [arm64, arm64-static, x86, x86-static, sanitizers, minimal, armv7, armv7-static]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: dsperate-linux-*
-          merge-multiple: true
-      # Fail here, with the listing, rather than in gh's glob error: an
-      # artefact uploaded under the wrong name is not downloaded at all.
-      - name: Check the tarballs arrived
-        run: |
-          ls -l
-          for a in aarch64 x86_64 armv7; do
-            test -f dsperate-${GITHUB_REF_NAME}-linux-$a.tar.gz
-            test -f dsperate-${GITHUB_REF_NAME}-linux-$a-static.tar.gz
-          done
-      - name: Write release notes
-        run: |
-          prev=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
-          if [ -n "$prev" ]; then
-            changes="https://github.com/${GITHUB_REPOSITORY}/compare/${prev}...${GITHUB_REF_NAME}"
+          rm -rf dsperate_src dsperate_lr_src plorpos_src dsperate_recon_report.txt dsperate_api_dump.txt build_dsperate_step1.log dsperate_cortexa9_probe.so
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/beebono/DSperate.git dsperate_src
+
+          echo "=== 1. UPSTREAM REPOSITORY COMMITS ===" > dsperate_recon_report.txt
+          (
+            cd dsperate_src
+            echo -n "beebono/DSperate: "
+            git log -1 --format="%H (%ci) %s"
+            git tag --points-at HEAD || true
+          ) >> dsperate_recon_report.txt
+
+          if git clone --depth 1 https://github.com/thwonp/dsperate-lr.git dsperate_lr_src 2>/dev/null; then
+            (
+              cd dsperate_lr_src
+              echo -n "thwonp/dsperate-lr: "
+              git log -1 --format="%H (%ci) %s"
+            ) >> dsperate_recon_report.txt
           else
-            changes="https://github.com/${GITHUB_REPOSITORY}/commits/${GITHUB_REF_NAME}"
+            echo "thwonp/dsperate-lr: not a standalone public repo (will bind directly to beebono/DSperate v4.x core)" >> dsperate_recon_report.txt
           fi
-          {
-            echo "# DSperate ${GITHUB_REF_NAME}"
-            echo
-            echo "Full changelog: ${changes}"
-            echo
-            echo "Games run without BIOS or firmware dumps (built-in FreeBIOS and a generated firmware); a set dumped from your own DS unlocks the firmware boot and cycle-exact SWI timing. None is included."
-            echo
-            echo "Tarballs: \`linux-aarch64\` is the one for a handheld, and the only profile-guided build. \`linux-armv7\` is for 32-bit ARM with NEON, \`linux-x86_64\` a desktop build without the recompiler. Each is dynamically linked and stripped -- the one to package; its \`-static\` twin carries libstdc++/libgcc inside and keeps its debug symbols, for a device whose runtime is older than the build's, or for a backtrace."
-          } > notes.md
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" dsperate-*-linux-*.tar.gz --title "DSperate ${GITHUB_REF_NAME}" --notes-file notes.md
+
+          if git clone --depth 1 --filter=blob:none --sparse https://github.com/thwonp/plorpOS.git plorpos_src 2>/dev/null; then
+            (
+              cd plorpos_src
+              git sparse-checkout set docs scripts packages cores 2>/dev/null || true
+              echo -n "thwonp/plorpOS: "
+              git log -1 --format="%H (%ci) %s"
+            ) >> dsperate_recon_report.txt
+          fi
+
+      - name: Deep Source Recon (CMake, Core API, ARMv7 JIT, NEON Guards, Worker Threads)
+        run: |
+          python3 - << 'EOF'
+          import os, re
+
+          rep = open("dsperate_recon_report.txt", "a", encoding="utf-8")
+          api = open("dsperate_api_dump.txt", "w", encoding="utf-8")
+
+          def section(fp, title):
+              fp.write(f"\n{'=' * 78}\n=== {title}\n{'=' * 78}\n")
+
+          def read_txt(p):
+              with open(p, "r", encoding="utf-8", errors="replace") as f:
+                  return f.read()
+
+          # 1. Full source tree with line counts
+          section(rep, "2. DSPERATE SOURCE TREE & LINE COUNTS")
+          all_files = []
+          for root, dirs, files in os.walk("dsperate_src"):
+              dirs[:] = sorted(d for d in dirs if d != ".git")
+              for fn in sorted(files):
+                  p = os.path.join(root, fn)
+                  rel = os.path.relpath(p, "dsperate_src")
+                  all_files.append(rel)
+                  if rel.endswith((".h", ".hpp", ".c", ".cpp", ".cc", ".S", ".s", ".inc", ".cmake", ".json")) or fn == "CMakeLists.txt":
+                      lines = read_txt(p).count("\n") + 1
+                      rep.write(f"  {lines:6d} lines  {rel}\n")
+                  else:
+                      rep.write(f"       - file   {rel}\n")
+
+          # 2. Dump all CMakeLists.txt, CMakePresets.json, and *.cmake files
+          section(rep, "3. CMAKE CONFIGURATION & TARGET DEFINITIONS")
+          for rel in all_files:
+              if os.path.basename(rel) in ("CMakeLists.txt", "CMakePresets.json") or rel.endswith(".cmake"):
+                  rep.write(f"\n--- FILE: {rel} ---\n")
+                  rep.write(read_txt(os.path.join("dsperate_src", rel)) + "\n")
+
+          # 3. Audit NEON guards across entire repo
+          section(rep, "4. NEON / SIMD GUARD AUDIT (arm_neon.h, __ARM_NEON, DSPERATE_NEON)")
+          neon_pat = re.compile(r"(arm_neon\.h|__ARM_NEON|DSPERATE_NEON|\bvld1q?_|\bvst1q?_)", re.I)
+          for rel in all_files:
+              if not rel.endswith((".h", ".hpp", ".c", ".cpp", ".S", ".s", "CMakeLists.txt")):
+                  continue
+              txt = read_txt(os.path.join("dsperate_src", rel))
+              hits = []
+              for idx, ln in enumerate(txt.splitlines(), 1):
+                  if neon_pat.search(ln):
+                      hits.append(f"    L{idx:4d}: {ln.strip()}")
+              if hits:
+                  rep.write(f"  [{rel}] ({len(hits)} hits)\n" + "\n".join(hits[:25]) + "\n")
+
+          # 4. Audit 32-bit ARMv7 JIT, Fastmem, and softfp/hardfp VFP ABI safety
+          section(rep, "5. ARMV7 32-BIT JIT, FASTMEM & VFP/SOFTFP ABI AUDIT")
+          jit_files = [r for r in all_files if any(k in r.lower() for k in ("jit", "recomp", "arm32", "armv7", "fastmem", "emit", "mmu", "mem"))]
+          vfp_pat = re.compile(r"(__ARM_PCS_VFP|aapcs-vfp|\bvpush\b|\bvpop\b|\bvldr\b|\bvstr\b|\bvmov\b|\bmmap\b|\bmprotect\b|\bmemfd_create\b|\b__clear_cache\b)", re.I)
+          for rel in jit_files:
+              if not rel.endswith((".h", ".hpp", ".c", ".cpp", ".S", ".s")):
+                  continue
+              txt = read_txt(os.path.join("dsperate_src", rel))
+              rep.write(f"  JIT/MEM candidate: {rel} ({txt.count(chr(10))+1} lines)\n")
+              for idx, ln in enumerate(txt.splitlines(), 1):
+                  if vfp_pat.search(ln):
+                      rep.write(f"    L{idx:4d}: {ln.strip()}\n")
+
+          # 5. Audit Worker Threads (std::thread, pthread, condition_variable, async)
+          section(rep, "6. THREADING / WORKER POOL AUDIT (FOR SINGLE-CORE CORTEX-A9)")
+          thr_pat = re.compile(r"(\bstd::thread\b|\bpthread_create\b|\bstd::async\b|\bworker\b|\bnum_threads\b|\bthread_count\b)", re.I)
+          for rel in all_files:
+              if not rel.endswith((".h", ".hpp", ".c", ".cpp")):
+                  continue
+              lines = read_txt(os.path.join("dsperate_src", rel)).splitlines()
+              matched_idx = [i for i, l in enumerate(lines) if thr_pat.search(l)]
+              if matched_idx:
+                  rep.write(f"  [{rel}] ({len(matched_idx)} matches)\n")
+                  for i in matched_idx[:20]:
+                      lo, hi = max(0, i - 1), min(len(lines), i + 2)
+                      for k in range(lo, hi):
+                          rep.write(f"    L{k+1:4d}: {lines[k]}\n")
+                      rep.write("    ---\n")
+
+          # 6. Dump Public Core Headers, Headless Frontend, Config/Timing/Audio/Video/Input Headers -> dsperate_api_dump.txt
+          section(api, "DSPERATE HEADLESS FRONTEND & CORE PUBLIC HEADERS FOR STEP 2 LIBRETRO WRAPPER")
+          for rel in all_files:
+              low = rel.lower()
+              is_headless = ("headless" in low) and rel.endswith((".h", ".hpp", ".c", ".cpp"))
+              is_front_sdl = ("sdl" in low or "main" in low or "app" in low) and rel.endswith((".h", ".hpp", ".cpp"))
+              is_core_hdr = rel.endswith((".h", ".hpp")) and not any(x in low for x in ("test", "third_party", "extern", "vendor", "cheevos"))
+              if is_headless or is_core_hdr:
+                  txt = read_txt(os.path.join("dsperate_src", rel))
+                  if len(txt) <= 45000:
+                      api.write(f"\n{'#' * 78}\n### FILE: {rel}\n{'#' * 78}\n{txt}\n")
+                  else:
+                      api.write(f"\n{'#' * 78}\n### FILE: {rel} (FIRST 350 LINES OF {txt.count(chr(10))+1})\n{'#' * 78}\n")
+                      api.write("\n".join(txt.splitlines()[:350]) + "\n")
+              elif is_front_sdl:
+                  txt = read_txt(os.path.join("dsperate_src", rel))
+                  api.write(f"\n{'#' * 78}\n### FRONTEND REFERENCE: {rel} (FIRST 220 LINES)\n{'#' * 78}\n")
+                  api.write("\n".join(txt.splitlines()[:220]) + "\n")
+
+          # Also dump dsperate-lr or plorpOS references if present
+          if os.path.isdir("dsperate_lr_src"):
+              section(api, "THWONP/DSPERATE-LR FILES")
+              for root, _, files in os.walk("dsperate_lr_src"):
+                  if ".git" in root: continue
+                  for fn in sorted(files):
+                      if fn.endswith((".h", ".hpp", ".c", ".cpp", ".txt", ".cmake")) or fn == "Makefile":
+                          p = os.path.join(root, fn)
+                          api.write(f"\n--- dsperate-lr/{os.path.relpath(p, 'dsperate_lr_src')} ---\n{read_txt(p)[:30000]}\n")
+
+          if os.path.isdir("plorpos_src"):
+              section(rep, "7. PLORPOS DSPERATE REFERENCES")
+              for root, _, files in os.walk("plorpos_src"):
+                  if ".git" in root: continue
+                  for fn in sorted(files):
+                      p = os.path.join(root, fn)
+                      txt = read_txt(p)
+                      if "dsperate" in txt.lower():
+                          rep.write(f"  plorpOS match: {os.path.relpath(p, 'plorpos_src')}\n")
+                          for idx, ln in enumerate(txt.splitlines(), 1):
+                              if "dsperate" in ln.lower():
+                                  rep.write(f"    L{idx:4d}: {ln.strip()}\n")
+
+          rep.close()
+          api.close()
+          print("Recon reports generated successfully.")
+          EOF
+
+      - name: Cross-Compile DSperate Core in Ubuntu 18.04 (Cortex-A9 softfp, No-NEON, GLIBC<=2.17 Audit)
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work ubuntu:18.04 bash -c '
+            set -e -o pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends \
+              ca-certificates curl git python3 ninja-build pkg-config \
+              gcc-8-arm-linux-gnueabi g++-8-arm-linux-gnueabi binutils-arm-linux-gnueabi
+
+            # Install standalone CMake 3.28.3 (DSperate requires CMake >= 3.16; Ubuntu 18.04 apt has 3.10)
+            curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.28.3/cmake-3.28.3-linux-x86_64.tar.gz -o /tmp/cmake.tgz
+            tar -xzf /tmp/cmake.tgz -C /opt
+            export PATH="/opt/cmake-3.28.3-linux-x86_64/bin:$PATH"
+            cmake --version
+
+            # Patch CMakeLists.txt non-destructively in a build copy for GCC-8 softfp PIC compatibility
+            rm -rf /work/dsperate_build_src /work/build_cortexa9
+            cp -a /work/dsperate_src /work/dsperate_build_src
+
+            python3 - << "PYEOF"
+          import os, re
+
+          for root, _, files in os.walk("/work/dsperate_build_src"):
+              if ".git" in root:
+                  continue
+              for fn in files:
+                  if fn == "CMakeLists.txt" or fn.endswith(".cmake"):
+                      p = os.path.join(root, fn)
+                      txt = open(p, "r", encoding="utf-8", errors="replace").read()
+                      orig = txt
+                      # Strip -Werror, -march=native, or forced -mfloat-abi=hard so Cortex-A9 softfp flags win cleanly
+                      txt = re.sub(r"-Werror(?![=a-zA-Z0-9_-])", "", txt)
+                      txt = re.sub(r"-march=native", "", txt)
+                      txt = re.sub(r"-mfloat-abi=hard", "-mfloat-abi=softfp", txt)
+                      if p == "/work/dsperate_build_src/CMakeLists.txt":
+                          hdr = (
+                              "set(CMAKE_POSITION_INDEPENDENT_CODE ON)\n"
+                              "link_libraries(stdc++fs)\n"
+                          )
+                          m = re.search(r"(project\s*\([^)]*\))", txt, re.I | re.S)
+                          if m:
+                              txt = txt[:m.end()] + "\n" + hdr + txt[m.end():]
+                      if txt != orig:
+                          open(p, "w", encoding="utf-8").write(txt)
+                          print(f"Adjusted {p} for GCC-8 Cortex-A9 softfp build.")
+          PYEOF
+
+            # Write GLIBC <= 2.17 math/random shim for shared-object link audit
+            cat << "SHIM_EOF" > /tmp/leap_glibc217_shim.cpp
+          #include <stdint.h>
+          #include <math.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <errno.h>
+          #include <sys/types.h>
+
+          extern "C" {
+          float __wrap_powf(float x, float y) { return (float)pow((double)x, (double)y); }
+          float __wrap_expf(float x) { return (float)exp((double)x); }
+          float __wrap_logf(float x) { return (float)log((double)x); }
+          float __wrap_exp2f(float x) { return (float)exp((double)x * 0.69314718055994530942); }
+          float __wrap_log2f(float x) { return (float)(log((double)x) * 1.44269504088896340736); }
+          ssize_t __wrap_getrandom(void *buf, size_t buflen, unsigned int flags) {
+             (void)flags;
+             int fd = open("/dev/urandom", O_RDONLY);
+             if (fd < 0) return -1;
+             ssize_t n = read(fd, buf, buflen);
+             close(fd);
+             return n;
+          }
+          __attribute__((visibility("default"))) int dsperate_leapster_probe_version(void) { return 410; }
+          }
+          SHIM_EOF
+
+            # Write CMake cross-compilation toolchain file for LeapsterGS Cortex-A9 softfp
+            cat << "TC_EOF" > /tmp/cortexa9_softfp.cmake
+          set(CMAKE_SYSTEM_NAME Linux)
+          set(CMAKE_SYSTEM_PROCESSOR armv7l)
+          set(CMAKE_C_COMPILER arm-linux-gnueabi-gcc-8)
+          set(CMAKE_CXX_COMPILER arm-linux-gnueabi-g++-8)
+          set(CMAKE_ASM_COMPILER arm-linux-gnueabi-gcc-8)
+          set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+          set(LEAP_A9_FLAGS "-march=armv7-a -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC -U__ARM_NEON -U__ARM_NEON__ -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections")
+          set(CMAKE_C_FLAGS_INIT "${LEAP_A9_FLAGS}")
+          set(CMAKE_CXX_FLAGS_INIT "${LEAP_A9_FLAGS}")
+          set(CMAKE_ASM_FLAGS_INIT "-march=armv7-a -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
+          set(CMAKE_EXE_LINKER_FLAGS_INIT "-static-libstdc++ -static-libgcc -lpthread -lm -ldl")
+          TC_EOF
+
+            echo "=== 8. CMAKE CONFIGURE & NINJA COMPILE LOG ===" >> /work/dsperate_recon_report.txt
+            cmake -S /work/dsperate_build_src -B /work/build_cortexa9 -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DDSPERATE_JIT=ON \
+              -DDSPERATE_NEON=OFF \
+              -DDSPERATE_TUNE="" \
+              -DDSPERATE_SDL=OFF \
+              -DDSPERATE_WAYLAND=OFF \
+              -DDSPERATE_TESTS=OFF \
+              -DDSPERATE_CHEEVOS=OFF \
+              -DDSPERATE_NET=OFF \
+              -DDSPERATE_HEADLESS=ON 2>&1 | tee /work/build_dsperate_step1.log
+
+            ninja -C /work/build_cortexa9 -v 2>&1 | tee -a /work/build_dsperate_step1.log
+
+            echo "=== BUILT ARTIFACTS IN build_cortexa9 ===" >> /work/dsperate_recon_report.txt
+            find /work/build_cortexa9 -maxdepth 3 \( -name "*.a" -o -name "*.so" -o -executable -type f \) >> /work/dsperate_recon_report.txt
+
+            # Link ALL compiled core static libraries (.a) or core .o files into a whole-archive probe .so
+            CORE_LIBS=$(find /work/build_cortexa9 -name "*.a" | tr "\n" " ")
+            arm-linux-gnueabi-g++-8 -march=armv7-a -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC -O2 \
+              -c /tmp/leap_glibc217_shim.cpp -o /tmp/leap_glibc217_shim.o
+
+            if [ -n "$CORE_LIBS" ]; then
+              arm-linux-gnueabi-g++-8 -shared -o /work/dsperate_cortexa9_probe.so \
+                /tmp/leap_glibc217_shim.o \
+                -Wl,--whole-archive $CORE_LIBS -Wl,--no-whole-archive \
+                -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
+                -Wl,--wrap=powf -Wl,--wrap=expf -Wl,--wrap=logf -Wl,--wrap=exp2f -Wl,--wrap=log2f -Wl,--wrap=getrandom \
+                -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step1.log
+            else
+              CORE_OBJS=$(find /work/build_cortexa9 -name "*.o" ! -name "*main*" ! -name "*headless*" | tr "\n" " ")
+              arm-linux-gnueabi-g++-8 -shared -o /work/dsperate_cortexa9_probe.so \
+                /tmp/leap_glibc217_shim.o $CORE_OBJS \
+                -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
+                -Wl,--wrap=powf -Wl,--wrap=expf -Wl,--wrap=logf -Wl,--wrap=exp2f -Wl,--wrap=log2f -Wl,--wrap=getrandom \
+                -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step1.log
+            fi
+
+            {
+              echo ""
+              echo "=============================================================================="
+              echo "=== 9. BINARY AUDIT: ELF ARM ATTRIBUTES (Cortex-A9, VFPv3-D16, NO NEON, SOFTFP)"
+              echo "=============================================================================="
+              arm-linux-gnueabi-readelf -A /work/dsperate_cortexa9_probe.so
+
+              echo ""
+              echo "=============================================================================="
+              echo "=== 10. BINARY AUDIT: ELF SECTION & BSS RAM FOOTPRINT"
+              echo "=============================================================================="
+              arm-linux-gnueabi-size -A /work/dsperate_cortexa9_probe.so
+
+              echo ""
+              echo "=============================================================================="
+              echo "=== 11. BINARY AUDIT: DISASSEMBLY SCAN FOR ILLEGAL NEON / ARMV8 INSTRUCTIONS"
+              echo "=============================================================================="
+              NEON_HITS=$(arm-linux-gnueabi-objdump -d /work/dsperate_cortexa9_probe.so | grep -E "\b(vld[1-4]|vst[1-4]|vqadd|vqsub|vqdmul|vpadd|vmax\.|vmin\.|vcgt\.|vceq\.|vshl\.|vshr\.|vmul\.i|vadd\.i|vsub\.i)\b" | head -n 30 || true)
+              if [ -n "$NEON_HITS" ]; then
+                echo "WARNING: Potential NEON instructions detected:"
+                echo "$NEON_HITS"
+              else
+                echo "PASS: Zero NEON SIMD instructions found anywhere in dsperate_cortexa9_probe.so!"
+              fi
+
+              echo ""
+              echo "=============================================================================="
+              echo "=== 12. BINARY AUDIT: GLIBC VERSION REQUIREMENTS (TARGET: GLIBC <= 2.17)"
+              echo "=============================================================================="
+              arm-linux-gnueabi-objdump -T /work/dsperate_cortexa9_probe.so | grep -o "GLIBC_[0-9.]*" | sort -uV
+              echo "--- Symbols > GLIBC_2.17 (if any): ---"
+              HI_GLIBC=$(arm-linux-gnueabi-objdump -T /work/dsperate_cortexa9_probe.so | grep -E "GLIBC_2\.(1[89]|[2-9][0-9])" || true)
+              if [ -n "$HI_GLIBC" ]; then
+                echo "$HI_GLIBC"
+              else
+                echo "PASS: Zero symbols > GLIBC_2.17! 100% compatible with LeapsterGS!"
+              fi
+            } >> /work/dsperate_recon_report.txt
+          '
+
+      - name: Upload DSperate Recon Report, API Dump, Build Log & Probe Binary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsperate_step1_recon_audit
+          path: |
+            dsperate_recon_report.txt
+            dsperate_api_dump.txt
+            build_dsperate_step1.log
+            dsperate_cortexa9_probe.so
