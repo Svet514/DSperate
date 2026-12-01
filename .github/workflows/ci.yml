@@ -1,20 +1,15 @@
-name: DSperate Step 1 - Repo Recon & Cortex-A9 (No-NEON, softfp, GLIBC<=2.17) Compile Audit
+name: Step 1 - DSperate Cortex-A9 Recon & Binary Audit
 
 on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
 
-concurrency:
-  group: dsperate-step1-audit-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   recon_and_audit:
     runs-on: ubuntu-24.04
-
     steps:
-      - name: Clone beebono/DSperate (+ Probe thwonp/dsperate-lr & plorpOS)
+      - name: Clone Upstream Repositories
         run: |
           rm -rf dsperate_src dsperate_lr_src plorpos_src dsperate_recon_report.txt dsperate_api_dump.txt build_dsperate_step1.log dsperate_cortexa9_probe.so
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/beebono/DSperate.git dsperate_src
@@ -34,19 +29,19 @@ jobs:
               git log -1 --format="%H (%ci) %s"
             ) >> dsperate_recon_report.txt
           else
-            echo "thwonp/dsperate-lr: not a standalone public repo (will bind directly to beebono/DSperate v4.x core)" >> dsperate_recon_report.txt
+            echo "thwonp/dsperate-lr: not found" >> dsperate_recon_report.txt
           fi
 
           if git clone --depth 1 --filter=blob:none --sparse https://github.com/thwonp/plorpOS.git plorpos_src 2>/dev/null; then
             (
               cd plorpos_src
-              git sparse-checkout set docs scripts packages cores 2>/dev/null || true
+              git sparse-checkout set docs scripts packages cores mk 2>/dev/null || true
               echo -n "thwonp/plorpOS: "
               git log -1 --format="%H (%ci) %s"
             ) >> dsperate_recon_report.txt
           fi
 
-      - name: Deep Source Recon (CMake, Core API, ARMv7 JIT, NEON Guards, Worker Threads)
+      - name: Generate Source & API Recon Reports
         run: |
           python3 - << 'EOF'
           import os, re
@@ -61,7 +56,6 @@ jobs:
               with open(p, "r", encoding="utf-8", errors="replace") as f:
                   return f.read()
 
-          # 1. Full source tree with line counts
           section(rep, "2. DSPERATE SOURCE TREE & LINE COUNTS")
           all_files = []
           for root, dirs, files in os.walk("dsperate_src"):
@@ -76,28 +70,22 @@ jobs:
                   else:
                       rep.write(f"       - file   {rel}\n")
 
-          # 2. Dump all CMakeLists.txt, CMakePresets.json, and *.cmake files
-          section(rep, "3. CMAKE CONFIGURATION & TARGET DEFINITIONS")
+          section(rep, "3. CMAKE CONFIGURATION & LOW-LEVEL STUBS")
           for rel in all_files:
-              if os.path.basename(rel) in ("CMakeLists.txt", "CMakePresets.json") or rel.endswith(".cmake"):
+              if os.path.basename(rel) in ("CMakeLists.txt", "CMakePresets.json", "pow_compat.c", "gl_lean_stub.cpp") or rel.endswith(".cmake"):
                   rep.write(f"\n--- FILE: {rel} ---\n")
                   rep.write(read_txt(os.path.join("dsperate_src", rel)) + "\n")
 
-          # 3. Audit NEON guards across entire repo
           section(rep, "4. NEON / SIMD GUARD AUDIT (arm_neon.h, __ARM_NEON, DSPERATE_NEON)")
           neon_pat = re.compile(r"(arm_neon\.h|__ARM_NEON|DSPERATE_NEON|\bvld1q?_|\bvst1q?_)", re.I)
           for rel in all_files:
               if not rel.endswith((".h", ".hpp", ".c", ".cpp", ".S", ".s", "CMakeLists.txt")):
                   continue
               txt = read_txt(os.path.join("dsperate_src", rel))
-              hits = []
-              for idx, ln in enumerate(txt.splitlines(), 1):
-                  if neon_pat.search(ln):
-                      hits.append(f"    L{idx:4d}: {ln.strip()}")
+              hits = [f"    L{idx:4d}: {ln.strip()}" for idx, ln in enumerate(txt.splitlines(), 1) if neon_pat.search(ln)]
               if hits:
                   rep.write(f"  [{rel}] ({len(hits)} hits)\n" + "\n".join(hits[:25]) + "\n")
 
-          # 4. Audit 32-bit ARMv7 JIT, Fastmem, and softfp/hardfp VFP ABI safety
           section(rep, "5. ARMV7 32-BIT JIT, FASTMEM & VFP/SOFTFP ABI AUDIT")
           jit_files = [r for r in all_files if any(k in r.lower() for k in ("jit", "recomp", "arm32", "armv7", "fastmem", "emit", "mmu", "mem"))]
           vfp_pat = re.compile(r"(__ARM_PCS_VFP|aapcs-vfp|\bvpush\b|\bvpop\b|\bvldr\b|\bvstr\b|\bvmov\b|\bmmap\b|\bmprotect\b|\bmemfd_create\b|\b__clear_cache\b)", re.I)
@@ -110,7 +98,6 @@ jobs:
                   if vfp_pat.search(ln):
                       rep.write(f"    L{idx:4d}: {ln.strip()}\n")
 
-          # 5. Audit Worker Threads (std::thread, pthread, condition_variable, async)
           section(rep, "6. THREADING / WORKER POOL AUDIT (FOR SINGLE-CORE CORTEX-A9)")
           thr_pat = re.compile(r"(\bstd::thread\b|\bpthread_create\b|\bstd::async\b|\bworker\b|\bnum_threads\b|\bthread_count\b)", re.I)
           for rel in all_files:
@@ -121,18 +108,15 @@ jobs:
               if matched_idx:
                   rep.write(f"  [{rel}] ({len(matched_idx)} matches)\n")
                   for i in matched_idx[:20]:
-                      lo, hi = max(0, i - 1), min(len(lines), i + 2)
-                      for k in range(lo, hi):
+                      for k in range(max(0, i - 1), min(len(lines), i + 2)):
                           rep.write(f"    L{k+1:4d}: {lines[k]}\n")
                       rep.write("    ---\n")
 
-          # 6. Dump Public Core Headers, Headless Frontend, Config/Timing/Audio/Video/Input Headers -> dsperate_api_dump.txt
-          section(api, "DSPERATE HEADLESS FRONTEND & CORE PUBLIC HEADERS FOR STEP 2 LIBRETRO WRAPPER")
+          section(api, "DSPERATE HEADLESS FRONTEND & CORE PUBLIC HEADERS")
           for rel in all_files:
               low = rel.lower()
               is_headless = ("headless" in low) and rel.endswith((".h", ".hpp", ".c", ".cpp"))
-              is_front_sdl = ("sdl" in low or "main" in low or "app" in low) and rel.endswith((".h", ".hpp", ".cpp"))
-              is_core_hdr = rel.endswith((".h", ".hpp")) and not any(x in low for x in ("test", "third_party", "extern", "vendor", "cheevos"))
+              is_core_hdr = rel.endswith((".h", ".hpp")) and not any(x in low for x in ("test", "third_party", "extern", "vendor", "cheevos", "faad2", "slirp", "enet", "stb", "wl/"))
               if is_headless or is_core_hdr:
                   txt = read_txt(os.path.join("dsperate_src", rel))
                   if len(txt) <= 45000:
@@ -140,60 +124,41 @@ jobs:
                   else:
                       api.write(f"\n{'#' * 78}\n### FILE: {rel} (FIRST 350 LINES OF {txt.count(chr(10))+1})\n{'#' * 78}\n")
                       api.write("\n".join(txt.splitlines()[:350]) + "\n")
-              elif is_front_sdl:
-                  txt = read_txt(os.path.join("dsperate_src", rel))
-                  api.write(f"\n{'#' * 78}\n### FRONTEND REFERENCE: {rel} (FIRST 220 LINES)\n{'#' * 78}\n")
-                  api.write("\n".join(txt.splitlines()[:220]) + "\n")
 
-          # Also dump dsperate-lr or plorpOS references if present
           if os.path.isdir("dsperate_lr_src"):
               section(api, "THWONP/DSPERATE-LR FILES")
               for root, _, files in os.walk("dsperate_lr_src"):
-                  if ".git" in root: continue
+                  if ".git" in root:
+                      continue
                   for fn in sorted(files):
-                      if fn.endswith((".h", ".hpp", ".c", ".cpp", ".txt", ".cmake")) or fn == "Makefile":
+                      if fn.endswith((".h", ".hpp", ".c", ".cpp", ".txt", ".cmake", ".T", ".sh")) or fn == "Makefile":
                           p = os.path.join(root, fn)
-                          api.write(f"\n--- dsperate-lr/{os.path.relpath(p, 'dsperate_lr_src')} ---\n{read_txt(p)[:30000]}\n")
-
-          if os.path.isdir("plorpos_src"):
-              section(rep, "7. PLORPOS DSPERATE REFERENCES")
-              for root, _, files in os.walk("plorpos_src"):
-                  if ".git" in root: continue
-                  for fn in sorted(files):
-                      p = os.path.join(root, fn)
-                      txt = read_txt(p)
-                      if "dsperate" in txt.lower():
-                          rep.write(f"  plorpOS match: {os.path.relpath(p, 'plorpos_src')}\n")
-                          for idx, ln in enumerate(txt.splitlines(), 1):
-                              if "dsperate" in ln.lower():
-                                  rep.write(f"    L{idx:4d}: {ln.strip()}\n")
+                          api.write(f"\n--- dsperate-lr/{os.path.relpath(p, 'dsperate_lr_src')} ---\n{read_txt(p)[:35000]}\n")
 
           rep.close()
           api.close()
           print("Recon reports generated successfully.")
           EOF
 
-      - name: Cross-Compile DSperate Core in Ubuntu 18.04 (Cortex-A9 softfp, No-NEON, GLIBC<=2.17 Audit)
+      - name: Cross-Compile Cortex-A9 SoftFP Probe & Binary Audit
         run: |
-          docker run --rm -v "$PWD:/work" -w /work ubuntu:18.04 bash -c '
-            set -e -o pipefail
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update
-            apt-get install -y --no-install-recommends \
-              ca-certificates curl git python3 ninja-build pkg-config \
-              gcc-8-arm-linux-gnueabi g++-8-arm-linux-gnueabi binutils-arm-linux-gnueabi
+          docker run --rm -i -v "$PWD:/work" -w /work ubuntu:18.04 bash << 'DOCKER_EOF'
+          set -e -o pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git python3 ninja-build pkg-config \
+            gcc-8-arm-linux-gnueabi g++-8-arm-linux-gnueabi binutils-arm-linux-gnueabi
 
-            # Install standalone CMake 3.28.3 (DSperate requires CMake >= 3.16; Ubuntu 18.04 apt has 3.10)
-            curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.28.3/cmake-3.28.3-linux-x86_64.tar.gz -o /tmp/cmake.tgz
-            tar -xzf /tmp/cmake.tgz -C /opt
-            export PATH="/opt/cmake-3.28.3-linux-x86_64/bin:$PATH"
-            cmake --version
+          curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.28.3/cmake-3.28.3-linux-x86_64.tar.gz -o /tmp/cmake.tgz
+          tar -xzf /tmp/cmake.tgz -C /opt
+          export PATH="/opt/cmake-3.28.3-linux-x86_64/bin:$PATH"
+          cmake --version
 
-            # Patch CMakeLists.txt non-destructively in a build copy for GCC-8 softfp PIC compatibility
-            rm -rf /work/dsperate_build_src /work/build_cortexa9
-            cp -a /work/dsperate_src /work/dsperate_build_src
+          rm -rf /work/dsperate_build_src /work/build_cortexa9
+          cp -a /work/dsperate_src /work/dsperate_build_src
 
-            python3 - << "PYEOF"
+          python3 - << 'PYEOF'
           import os, re
 
           for root, _, files in os.walk("/work/dsperate_build_src"):
@@ -204,148 +169,292 @@ jobs:
                       p = os.path.join(root, fn)
                       txt = open(p, "r", encoding="utf-8", errors="replace").read()
                       orig = txt
-                      # Strip -Werror, -march=native, or forced -mfloat-abi=hard so Cortex-A9 softfp flags win cleanly
                       txt = re.sub(r"-Werror(?![=a-zA-Z0-9_-])", "", txt)
                       txt = re.sub(r"-march=native", "", txt)
                       txt = re.sub(r"-mfloat-abi=hard", "-mfloat-abi=softfp", txt)
                       if p == "/work/dsperate_build_src/CMakeLists.txt":
-                          hdr = (
-                              "set(CMAKE_POSITION_INDEPENDENT_CODE ON)\n"
-                              "link_libraries(stdc++fs pthread dl m)\n"
-                          )
                           m = re.search(r"(project\s*\([^)]*\))", txt, re.I | re.S)
                           if m:
-                              txt = txt[:m.end()] + "\n" + hdr + txt[m.end():]
+                              txt = txt[:m.end()] + "\nset(CMAKE_POSITION_INDEPENDENT_CODE ON)\n" + txt[m.end():]
+                      elif p == "/work/dsperate_build_src/src/core/CMakeLists.txt":
+                          txt += "\ntarget_link_libraries(dsperate_core PUBLIC pthread dl m)\n"
                       if txt != orig:
                           open(p, "w", encoding="utf-8").write(txt)
                           print(f"Adjusted {p} for GCC-8 Cortex-A9 softfp build.")
+
+          # Fix stale upstream gl_lean_stub.cpp (Lean::span_buffer removed in v4.2.0)
+          stub_path = "/work/dsperate_build_src/src/core/gpu/gl/gl_lean_stub.cpp"
+          open(stub_path, "w", encoding="utf-8").write('''// Patched stub matching src/core/gpu/gl/gl_lean.h for DSPERATE_GLES=OFF
+          #include "core/gpu/gl/gl_lean.h"
+
+          namespace ds::gpu::gl {
+
+          struct Lean::Impl {};
+
+          std::unique_ptr<Lean> Lean::create(bool, std::string* why) {
+            if (why) *why = "OpenGL ES 3D raster disabled at build time";
+            return nullptr;
+          }
+          Lean::~Lean() = default;
+          vk::GpuPoly* Lean::poly_buffer() { return nullptr; }
+          vk::GpuVert* Lean::vert_buffer() { return nullptr; }
+          u32* Lean::texel_buffer(u32* capacity) {
+            if (capacity) *capacity = 0;
+            return nullptr;
+          }
+          vk::GpuPost* Lean::post_buffer() { return nullptr; }
+          bool Lean::submit(u32, u32, u32, const vk::GpuFrame&) { return false; }
+          void Lean::wait() {}
+          void Lean::wait_all() {}
+          const u32* Lean::output() { return nullptr; }
+          const u32* Lean::frame_ready(u64, bool) { return nullptr; }
+          bool Lean::has_frame() const { return false; }
+          u64 Lean::gpu_ns() const { return 0; }
+          u32 Lean::scale() const { return 1; }
+          u64 Lean::fence_ns() const { return 0; }
+          u32 Lean::draws() const { return 0; }
+          Raster3D::Stats Lean::stats(bool) { return {}; }
+
+          } // namespace ds::gpu::gl
+          ''')
+          print(f"Patched {stub_path} to match gl_lean.h.")
           PYEOF
 
-            # Write GLIBC <= 2.17 math/random shim for shared-object link audit
-            cat << "SHIM_EOF" > /tmp/leap_glibc217_shim.cpp
+          cat << 'SHIM_EOF' > /tmp/leap_glibc217_shim.c
+          #define _GNU_SOURCE
+          #include <stddef.h>
           #include <stdint.h>
-          #include <math.h>
+          #include <stdlib.h>
           #include <fcntl.h>
           #include <unistd.h>
           #include <errno.h>
+          #include <pthread.h>
           #include <sys/types.h>
 
-          extern "C" {
-          float __wrap_powf(float x, float y) { return (float)pow((double)x, (double)y); }
-          float __wrap_expf(float x) { return (float)exp((double)x); }
-          float __wrap_logf(float x) { return (float)log((double)x); }
-          float __wrap_exp2f(float x) { return (float)exp((double)x * 0.69314718055994530942); }
-          float __wrap_log2f(float x) { return (float)(log((double)x) * 1.44269504088896340736); }
-          ssize_t __wrap_getrandom(void *buf, size_t buflen, unsigned int flags) {
-             (void)flags;
-             int fd = open("/dev/urandom", O_RDONLY);
-             if (fd < 0) return -1;
-             ssize_t n = read(fd, buf, buflen);
-             close(fd);
-             return n;
+          extern double pow(double x, double y);
+          extern double exp(double x);
+          extern double log(double x);
+
+          #define SHIM_SYM __attribute__((weak, visibility("hidden")))
+
+          SHIM_SYM float powf(float x, float y) { return (float)pow((double)x, (double)y); }
+          SHIM_SYM float expf(float x) { return (float)exp((double)x); }
+          SHIM_SYM float logf(float x) { return (float)log((double)x); }
+          SHIM_SYM float exp2f(float x) { return (float)exp((double)x * 0.69314718055994530942); }
+          SHIM_SYM float log2f(float x) { return (float)(log((double)x) * 1.44269504088896340736); }
+
+          SHIM_SYM ssize_t getrandom(void *buf, size_t buflen, unsigned int flags) {
+            (void)flags;
+            int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+            if (fd < 0) return -1;
+            uint8_t *p = (uint8_t *)buf;
+            size_t left = buflen;
+            while (left > 0) {
+              ssize_t n = read(fd, p, left);
+              if (n < 0) {
+                if (errno == EINTR) continue;
+                close(fd);
+                return -1;
+              }
+              if (n == 0) break;
+              p += n;
+              left -= (size_t)n;
+            }
+            close(fd);
+            return (ssize_t)(buflen - left);
           }
-          __attribute__((visibility("default"))) int dsperate_leapster_probe_version(void) { return 410; }
+
+          SHIM_SYM int getentropy(void *buf, size_t buflen) {
+            if (buflen > 256) { errno = EIO; return -1; }
+            ssize_t r = getrandom(buf, buflen, 0);
+            return (r == (ssize_t)buflen) ? 0 : -1;
+          }
+
+          SHIM_SYM int memfd_create(const char *name, unsigned int flags) {
+            (void)name;
+            (void)flags;
+            errno = ENOSYS;
+            return -1;
+          }
+
+          struct leap_tls_dtor_node {
+            void (*dtor)(void *);
+            void *obj;
+            struct leap_tls_dtor_node *next;
+          };
+          static pthread_key_t g_leap_tls_key;
+          static pthread_once_t g_leap_tls_once = PTHREAD_ONCE_INIT;
+
+          static void leap_run_tls_dtors(void *head_ptr) {
+            struct leap_tls_dtor_node *n = (struct leap_tls_dtor_node *)head_ptr;
+            while (n) {
+              struct leap_tls_dtor_node *next = n->next;
+              n->dtor(n->obj);
+              free(n);
+              n = next;
+            }
+          }
+          static void leap_init_tls_key(void) {
+            pthread_key_create(&g_leap_tls_key, leap_run_tls_dtors);
+          }
+
+          SHIM_SYM int __cxa_thread_atexit_impl(void (*dtor)(void *), void *obj, void *dso_symbol) {
+            (void)dso_symbol;
+            pthread_once(&g_leap_tls_once, leap_init_tls_key);
+            struct leap_tls_dtor_node *node = (struct leap_tls_dtor_node *)malloc(sizeof(*node));
+            if (!node) return -1;
+            node->dtor = dtor;
+            node->obj = obj;
+            node->next = (struct leap_tls_dtor_node *)pthread_getspecific(g_leap_tls_key);
+            pthread_setspecific(g_leap_tls_key, node);
+            return 0;
+          }
+
+          __attribute__((visibility("default"))) int dsperate_leapster_probe_version(void) {
+            return 420;
           }
           SHIM_EOF
 
-            # Write CMake cross-compilation toolchain file for LeapsterGS Cortex-A9 softfp
-            cat << "TC_EOF" > /tmp/cortexa9_softfp.cmake
+          cat << 'TC_EOF' > /tmp/cortexa9_softfp.cmake
           set(CMAKE_SYSTEM_NAME Linux)
           set(CMAKE_SYSTEM_PROCESSOR armv7l)
-          set(CMAKE_C_COMPILER arm-linux-gnueabi-gcc-8)
-          set(CMAKE_CXX_COMPILER arm-linux-gnueabi-g++-8)
-          set(CMAKE_ASM_COMPILER arm-linux-gnueabi-gcc-8)
+          set(CMAKE_C_COMPILER /usr/bin/arm-linux-gnueabi-gcc-8)
+          set(CMAKE_CXX_COMPILER /usr/bin/arm-linux-gnueabi-g++-8)
+          set(CMAKE_ASM_COMPILER /usr/bin/arm-linux-gnueabi-gcc-8)
+          set(CMAKE_AR /usr/bin/arm-linux-gnueabi-gcc-ar-8)
+          set(CMAKE_RANLIB /usr/bin/arm-linux-gnueabi-gcc-ranlib-8)
+          set(CMAKE_C_COMPILER_AR /usr/bin/arm-linux-gnueabi-gcc-ar-8)
+          set(CMAKE_CXX_COMPILER_AR /usr/bin/arm-linux-gnueabi-gcc-ar-8)
+          set(CMAKE_C_COMPILER_RANLIB /usr/bin/arm-linux-gnueabi-gcc-ranlib-8)
+          set(CMAKE_CXX_COMPILER_RANLIB /usr/bin/arm-linux-gnueabi-gcc-ranlib-8)
           set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-          set(LEAP_A9_FLAGS "-mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -pthread -fPIC -U__ARM_NEON -U__ARM_NEON__ -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections")
+          set(LEAP_A9_FLAGS "-mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -pthread -fPIC -fno-semantic-interposition -U__ARM_NEON -U__ARM_NEON__ -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections")
           set(CMAKE_C_FLAGS_INIT "${LEAP_A9_FLAGS}")
           set(CMAKE_CXX_FLAGS_INIT "${LEAP_A9_FLAGS}")
           set(CMAKE_ASM_FLAGS_INIT "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
           set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
           TC_EOF
 
-            echo "=== 8. CMAKE CONFIGURE & NINJA COMPILE LOG ===" >> /work/dsperate_recon_report.txt
-            cmake -S /work/dsperate_build_src -B /work/build_cortexa9 -G Ninja \
-              -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DDSPERATE_JIT=ON \
-              -DDSPERATE_NEON=OFF \
-              -DDSPERATE_TUNE="" \
-              -DDSPERATE_SDL=OFF \
-              -DDSPERATE_WAYLAND=OFF \
-              -DDSPERATE_TESTS=OFF \
-              -DDSPERATE_CHEEVOS=OFF \
-              -DDSPERATE_GLES=OFF \
-              -DDSPERATE_NET=OFF \
-              -DDSPERATE_HEADLESS=ON 2>&1 | tee /work/build_dsperate_step1.log
+          echo "=== 8. CMAKE CONFIGURE & NINJA COMPILE LOG ===" >> /work/dsperate_recon_report.txt
+          cmake -S /work/dsperate_build_src -B /work/build_cortexa9 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DDSPERATE_JIT=ON \
+            -DDSPERATE_NEON=OFF \
+            -DDSPERATE_TUNE="" \
+            -DDSPERATE_SDL=OFF \
+            -DDSPERATE_WAYLAND=OFF \
+            -DDSPERATE_TESTS=OFF \
+            -DDSPERATE_CHEEVOS=OFF \
+            -DDSPERATE_GLES=OFF \
+            -DDSPERATE_VULKAN=OFF \
+            -DDSPERATE_NET=OFF \
+            -DDSPERATE_HEADLESS=ON 2>&1 | tee /work/build_dsperate_step1.log
 
-            ninja -C /work/build_cortexa9 -v 2>&1 | tee -a /work/build_dsperate_step1.log
+          ninja -C /work/build_cortexa9 -v 2>&1 | tee -a /work/build_dsperate_step1.log
 
-            echo "=== BUILT ARTIFACTS IN build_cortexa9 ===" >> /work/dsperate_recon_report.txt
-            find /work/build_cortexa9 -maxdepth 3 \( -name "*.a" -o -name "*.so" -o -executable -type f \) >> /work/dsperate_recon_report.txt
+          echo "=== BUILT ARTIFACTS IN build_cortexa9 ===" >> /work/dsperate_recon_report.txt
+          find /work/build_cortexa9 -maxdepth 4 \( -name "*.a" -o -name "*.so" -o -executable -type f \) >> /work/dsperate_recon_report.txt
 
-            # Link ALL compiled core static libraries (.a) or core .o files into a whole-archive probe .so
-            CORE_LIBS=$(find /work/build_cortexa9 -name "*.a" | tr "\n" " ")
-            arm-linux-gnueabi-g++-8 -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -pthread -fPIC -O2 -fno-lto \
-              -c /tmp/leap_glibc217_shim.cpp -o /tmp/leap_glibc217_shim.o
+          # Compile GLIBC <= 2.17 C shim (non-LTO so weak hidden symbols stay anchored through LTO codegen)
+          arm-linux-gnueabi-gcc-8 -std=gnu11 \
+            -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
+            -pthread -fPIC -O2 -fno-lto -fno-builtin \
+            -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector \
+            -c /tmp/leap_glibc217_shim.c -o /tmp/leap_glibc217_shim.o
 
-            if [ -n "$CORE_LIBS" ]; then
-              arm-linux-gnueabi-g++-8 -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -flto -pthread -fPIC -O3 -shared -o /work/dsperate_cortexa9_probe.so \
-                /tmp/leap_glibc217_shim.o \
-                -Wl,--whole-archive $CORE_LIBS -Wl,--no-whole-archive \
-                -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-                -Wl,--wrap=powf -Wl,--wrap=expf -Wl,--wrap=logf -Wl,--wrap=exp2f -Wl,--wrap=log2f -Wl,--wrap=getrandom \
-                -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step1.log
-            else
-              CORE_OBJS=$(find /work/build_cortexa9 -name "*.o" ! -name "*main*" ! -name "*headless*" | tr "\n" " ")
-              arm-linux-gnueabi-g++-8 -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -flto -pthread -fPIC -O3 -shared -o /work/dsperate_cortexa9_probe.so \
-                /tmp/leap_glibc217_shim.o $CORE_OBJS \
-                -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-                -Wl,--wrap=powf -Wl,--wrap=expf -Wl,--wrap=logf -Wl,--wrap=exp2f -Wl,--wrap=log2f -Wl,--wrap=getrandom \
-                -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step1.log
+          # Compile thwonp/dsperate-lr wrapper with matching DSPERATE_NEON=OFF + DSPERATE_JIT_A32=1 defines
+          if [ -f /work/dsperate_lr_src/src/libretro.cpp ]; then
+            arm-linux-gnueabi-g++-8 \
+              -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
+              -pthread -fPIC -fno-semantic-interposition \
+              -U__ARM_NEON -U__ARM_NEON__ -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
+              -fno-stack-protector -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections \
+              -O3 -DNDEBUG -std=c++17 -flto -fno-fat-lto-objects \
+              -DDSPERATE_JIT=1 -DDSPERATE_JIT_A32=1 -DDSPERATE_LR_VERSION=\"v4.2.0-cortexa9\" \
+              -I/work/dsperate_lr_src/include -I/work/dsperate_build_src/src \
+              -c /work/dsperate_lr_src/src/libretro.cpp -o /tmp/libretro_probe.o
+
+            VER_SCRIPT=""
+            if [ -f /work/dsperate_lr_src/src/link.T ]; then
+              VER_SCRIPT="-Wl,--version-script=/work/dsperate_lr_src/src/link.T"
             fi
 
-            {
-              echo ""
-              echo "=============================================================================="
-              echo "=== 9. BINARY AUDIT: ELF ARM ATTRIBUTES (Cortex-A9, VFPv3-D16, NO NEON, SOFTFP)"
-              echo "=============================================================================="
-              arm-linux-gnueabi-readelf -A /work/dsperate_cortexa9_probe.so
+            arm-linux-gnueabi-g++-8 \
+              -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
+              -flto -pthread -fPIC -O3 -shared -Wl,--gc-sections \
+              -o /work/dsperate_cortexa9_probe.so \
+              /tmp/libretro_probe.o \
+              /work/build_cortexa9/src/core/libdsperate_core.a \
+              /tmp/leap_glibc217_shim.o \
+              $VER_SCRIPT -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
+              -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step1.log
+          else
+            arm-linux-gnueabi-g++-8 \
+              -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
+              -flto -pthread -fPIC -O3 -shared \
+              -o /work/dsperate_cortexa9_probe.so \
+              /tmp/leap_glibc217_shim.o \
+              -Wl,--whole-archive /work/build_cortexa9/src/core/libdsperate_core.a -Wl,--no-whole-archive \
+              -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
+              -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step1.log
+          fi
 
-              echo ""
-              echo "=============================================================================="
-              echo "=== 10. BINARY AUDIT: ELF SECTION & BSS RAM FOOTPRINT"
-              echo "=============================================================================="
-              arm-linux-gnueabi-size -A /work/dsperate_cortexa9_probe.so
+          {
+            echo ""
+            echo "=============================================================================="
+            echo "=== 9. BINARY AUDIT: ELF ARM ATTRIBUTES & DYNAMIC NEEDED LIBS"
+            echo "=============================================================================="
+            arm-linux-gnueabi-readelf -A /work/dsperate_cortexa9_probe.so
+            echo "--- DT_NEEDED shared libraries: ---"
+            arm-linux-gnueabi-readelf -d /work/dsperate_cortexa9_probe.so | grep NEEDED || true
 
-              echo ""
-              echo "=============================================================================="
-              echo "=== 11. BINARY AUDIT: DISASSEMBLY SCAN FOR ILLEGAL NEON / ARMV8 INSTRUCTIONS"
-              echo "=============================================================================="
-              NEON_HITS=$(arm-linux-gnueabi-objdump -d /work/dsperate_cortexa9_probe.so | grep -E "\b(vld[1-4]|vst[1-4]|vqadd|vqsub|vqdmul|vpadd|vmax\.|vmin\.|vcgt\.|vceq\.|vshl\.|vshr\.|vmul\.i|vadd\.i|vsub\.i)\b" | head -n 30 || true)
-              if [ -n "$NEON_HITS" ]; then
-                echo "WARNING: Potential NEON instructions detected:"
-                echo "$NEON_HITS"
-              else
-                echo "PASS: Zero NEON SIMD instructions found anywhere in dsperate_cortexa9_probe.so!"
-              fi
+            echo ""
+            echo "=============================================================================="
+            echo "=== 10. BINARY AUDIT: ELF SECTION & BSS RAM FOOTPRINT"
+            echo "=============================================================================="
+            arm-linux-gnueabi-size -A /work/dsperate_cortexa9_probe.so
 
-              echo ""
-              echo "=============================================================================="
-              echo "=== 12. BINARY AUDIT: GLIBC VERSION REQUIREMENTS (TARGET: GLIBC <= 2.17)"
-              echo "=============================================================================="
-              arm-linux-gnueabi-objdump -T /work/dsperate_cortexa9_probe.so | grep -o "GLIBC_[0-9.]*" | sort -uV
-              echo "--- Symbols > GLIBC_2.17 (if any): ---"
-              HI_GLIBC=$(arm-linux-gnueabi-objdump -T /work/dsperate_cortexa9_probe.so | grep -E "GLIBC_2\.(1[89]|[2-9][0-9])" || true)
-              if [ -n "$HI_GLIBC" ]; then
-                echo "$HI_GLIBC"
-              else
-                echo "PASS: Zero symbols > GLIBC_2.17! 100% compatible with LeapsterGS!"
-              fi
-            } >> /work/dsperate_recon_report.txt
-          '
+            echo ""
+            echo "=============================================================================="
+            echo "=== 11. BINARY AUDIT: DISASSEMBLY SCAN FOR NEON SIMD OR UPPER VFP (d16-d31)"
+            echo "=============================================================================="
+            NEON_HITS=$(arm-linux-gnueabi-objdump -d /work/dsperate_cortexa9_probe.so | grep -E "\b(vld[1-4]|vst[1-4]|vqadd|vqsub|vqdmul|vpadd|vmax\.|vmin\.|vcgt\.|vceq\.|vshl\.|vshr\.|vmul\.i|vadd\.i|vsub\.i)\b" | head -n 30 || true)
+            if [ -n "$NEON_HITS" ]; then
+              echo "WARNING: Potential NEON instructions detected:"
+              echo "$NEON_HITS"
+            else
+              echo "PASS: Zero NEON SIMD instructions found anywhere in dsperate_cortexa9_probe.so!"
+            fi
 
-      - name: Upload DSperate Recon Report, API Dump, Build Log & Probe Binary
+            D16_HITS=$(arm-linux-gnueabi-objdump -d /work/dsperate_cortexa9_probe.so | grep -E "\bd(1[6-9]|2[0-9]|3[01])\b" | head -n 30 || true)
+            if [ -n "$D16_HITS" ]; then
+              echo "WARNING: Potential upper VFP d16-d31 registers detected:"
+              echo "$D16_HITS"
+            else
+              echo "PASS: Zero d16-d31 upper VFP registers found (100% VFPv3-D16 clean)!"
+            fi
+
+            echo ""
+            echo "=============================================================================="
+            echo "=== 12. BINARY AUDIT: GLIBC VERSION REQUIREMENTS & EXPORTED SYMBOLS"
+            echo "=============================================================================="
+            arm-linux-gnueabi-objdump -T /work/dsperate_cortexa9_probe.so | grep -o "GLIBC_[0-9.]*" | sort -uV || true
+            echo "--- Symbols > GLIBC_2.17 (if any): ---"
+            HI_GLIBC=$(arm-linux-gnueabi-objdump -T /work/dsperate_cortexa9_probe.so | grep -E "GLIBC_2\.(1[89]|[2-9][0-9])" || true)
+            if [ -n "$HI_GLIBC" ]; then
+              echo "WARNING: Symbols requiring > GLIBC_2.17 found:"
+              echo "$HI_GLIBC"
+            else
+              echo "PASS: Zero symbols > GLIBC_2.17! 100% compatible with LeapsterGS!"
+            fi
+            echo "--- Exported global symbols: ---"
+            arm-linux-gnueabi-nm -D --defined-only /work/dsperate_cortexa9_probe.so
+          } >> /work/dsperate_recon_report.txt
+          DOCKER_EOF
+
+      - name: Upload Recon & Probe Artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
