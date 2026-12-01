@@ -1,4 +1,4 @@
-name: Step 2 v2 - Build DSperate LeapsterGS Production Core (Cortex-A9 VFPv3-D16 SoftFP)
+name: Step 2 v2.1 - Build DSperate LeapsterGS Production Core (Cortex-A9 VFPv3-D16 SoftFP)
 
 on:
   workflow_dispatch:
@@ -1577,13 +1577,13 @@ jobs:
             echo "--- ELF Section & BSS Footprint: ---"
             arm-linux-gnueabi-size -A /work/dsperate_libretro.so
 
-            # Function-aware NEON + VFPv3-D16 disassembly audit (filters dead libgcc _Unwind stubs)
+            # Function-aware NEON + VFPv3-D16 disassembly audit (Python 3.6 compatible)
             python3 - << 'AUDIT_PY'
           import re, subprocess, sys
 
           p = subprocess.Popen(
               ["arm-linux-gnueabi-objdump", "-d", "/work/dsperate_libretro.so"],
-              stdout=subprocess.PIPE, text=True, errors="replace"
+              stdout=subprocess.PIPE
           )
           neon_re = re.compile(r"\b(vld[1-4]|vst[1-4]|vqadd|vqsub|vqdmul|vpadd|vmax\.|vmin\.|vcgt\.|vceq\.|vshl\.|vshr\.|vmul\.i|vadd\.i|vsub\.i)\b")
           d16_re  = re.compile(r"\bd(1[6-9]|2[0-9]|3[01])\b")
@@ -1591,7 +1591,8 @@ jobs:
 
           cur_fn = "<unknown>"
           neon_hits, d16_real, d16_unwind = [], [], []
-          for line in p.stdout:
+          for raw_line in p.stdout:
+              line = raw_line.decode("utf-8", "replace")
               m = fn_re.match(line)
               if m:
                   cur_fn = m.group(1)
