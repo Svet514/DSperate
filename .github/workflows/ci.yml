@@ -211,7 +211,7 @@ jobs:
                       if p == "/work/dsperate_build_src/CMakeLists.txt":
                           hdr = (
                               "set(CMAKE_POSITION_INDEPENDENT_CODE ON)\n"
-                              "link_libraries(stdc++fs)\n"
+                              "link_libraries(stdc++fs pthread dl m)\n"
                           )
                           m = re.search(r"(project\s*\([^)]*\))", txt, re.I | re.S)
                           if m:
@@ -257,11 +257,11 @@ jobs:
           set(CMAKE_ASM_COMPILER arm-linux-gnueabi-gcc-8)
           set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-          set(LEAP_A9_FLAGS "-march=armv7-a -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC -U__ARM_NEON -U__ARM_NEON__ -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections")
+          set(LEAP_A9_FLAGS "-mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -pthread -fPIC -U__ARM_NEON -U__ARM_NEON__ -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections")
           set(CMAKE_C_FLAGS_INIT "${LEAP_A9_FLAGS}")
           set(CMAKE_CXX_FLAGS_INIT "${LEAP_A9_FLAGS}")
-          set(CMAKE_ASM_FLAGS_INIT "-march=armv7-a -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
-          set(CMAKE_EXE_LINKER_FLAGS_INIT "-static-libstdc++ -static-libgcc -lpthread -lm -ldl")
+          set(CMAKE_ASM_FLAGS_INIT "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
+          set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
           TC_EOF
 
             echo "=== 8. CMAKE CONFIGURE & NINJA COMPILE LOG ===" >> /work/dsperate_recon_report.txt
@@ -275,6 +275,7 @@ jobs:
               -DDSPERATE_WAYLAND=OFF \
               -DDSPERATE_TESTS=OFF \
               -DDSPERATE_CHEEVOS=OFF \
+              -DDSPERATE_GLES=OFF \
               -DDSPERATE_NET=OFF \
               -DDSPERATE_HEADLESS=ON 2>&1 | tee /work/build_dsperate_step1.log
 
@@ -285,11 +286,11 @@ jobs:
 
             # Link ALL compiled core static libraries (.a) or core .o files into a whole-archive probe .so
             CORE_LIBS=$(find /work/build_cortexa9 -name "*.a" | tr "\n" " ")
-            arm-linux-gnueabi-g++-8 -march=armv7-a -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC -O2 \
+            arm-linux-gnueabi-g++-8 -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -pthread -fPIC -O2 -fno-lto \
               -c /tmp/leap_glibc217_shim.cpp -o /tmp/leap_glibc217_shim.o
 
             if [ -n "$CORE_LIBS" ]; then
-              arm-linux-gnueabi-g++-8 -shared -o /work/dsperate_cortexa9_probe.so \
+              arm-linux-gnueabi-g++-8 -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -flto -pthread -fPIC -O3 -shared -o /work/dsperate_cortexa9_probe.so \
                 /tmp/leap_glibc217_shim.o \
                 -Wl,--whole-archive $CORE_LIBS -Wl,--no-whole-archive \
                 -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
@@ -297,7 +298,7 @@ jobs:
                 -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step1.log
             else
               CORE_OBJS=$(find /work/build_cortexa9 -name "*.o" ! -name "*main*" ! -name "*headless*" | tr "\n" " ")
-              arm-linux-gnueabi-g++-8 -shared -o /work/dsperate_cortexa9_probe.so \
+              arm-linux-gnueabi-g++-8 -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -flto -pthread -fPIC -O3 -shared -o /work/dsperate_cortexa9_probe.so \
                 /tmp/leap_glibc217_shim.o $CORE_OBJS \
                 -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
                 -Wl,--wrap=powf -Wl,--wrap=expf -Wl,--wrap=logf -Wl,--wrap=exp2f -Wl,--wrap=log2f -Wl,--wrap=getrandom \
