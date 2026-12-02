@@ -1,4 +1,4 @@
-name: Step 5 - Build DSperate LeapsterGS Core (MMIO Poll-Yield, True ARM9 Clock Scaler, 30Hz GxCull, Crisp 3D)
+name: Unified Step 5 - Build DSperate LeapsterGS Core (Auto 2D/3D Governor, MMIO Poll-Yield, ARM9 Clock Scaler, 30Hz GxCull)
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-step5-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step5-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -40,7 +40,7 @@ jobs:
           database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
           license = "GPLv3+"
           permissions = "dynarec_optional"
-          display_version = "v4.2.0-leapstergs-v5"
+          display_version = "v4.2.0-leapstergs-unified-v5"
           supports_no_game = "false"
           firmware_count = 3
           firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -54,7 +54,7 @@ jobs:
           firmware2_opt = "true"
           INFO_EOF
 
-      - name: Patch DSperate Core (Step 2..5 Modules) & Write Libretro v5 Frontend
+      - name: Patch DSperate Core (Unified Step 2..5 Modules) & Write Libretro Unified v5 Frontend
         run: |
           python3 - << 'PYEOF'
           import os, re
@@ -64,7 +64,7 @@ jobs:
               print(msg)
               audit.write(msg + "\n")
 
-          audit.write("\n=== STEP 5 LEAPSTERGS SOURCE PATCHES ===\n")
+          audit.write("\n=== UNIFIED STEP 5 LEAPSTERGS SOURCE PATCHES ===\n")
 
           # 1. CMake toolchain & GCC-8 flag cleanups
           for root, _, files in os.walk("dsperate_src"):
@@ -213,7 +213,7 @@ jobs:
           assert n_ph == 1
           open(prof_h_path, "w", encoding="utf-8").write(prof_h_new)
 
-          # 7. Step 5 Module 1: Subroutine-Proof MMIO Streak Poll-Yield (io.h, io.cpp, bus.cpp, gpu3d.h, gpu3d.cpp)
+          # 7. Module 1: Subroutine-Proof MMIO Streak Poll-Yield (io.h, io.cpp, bus.cpp)
           ioh_path = "dsperate_src/src/core/io/io.h"
           ioh_txt = open(ioh_path, "r", encoding="utf-8").read()
           ioh_new, n_ioh = re.subn(
@@ -294,8 +294,7 @@ jobs:
           log_patch("[Mod1-MmioSkip] Hooked subroutine-proof MMIO streak poll-yield in io.cpp")
 
           bus_c_path = "dsperate_src/src/core/mem/bus.cpp"
-          bus_c_txt = open(bus_c_path, "r", encoding="utf-8").read()
-          bus_c_txt = 'extern "C" void leap_mmio_poll_reset();\n' + bus_c_txt
+          bus_c_txt = 'extern "C" void leap_mmio_poll_reset();\n' + open(bus_c_path, "r", encoding="utf-8").read()
           m_biw = re.search(r"\bvoid\s+Bus::io_write\s*\(\s*Cpu\s+\w+\s*,\s*u32\s+\w+\s*,\s*u32\s+\w+\s*,\s*u32\s+\w+\s*\)\s*\{", bus_c_txt)
           assert m_biw, "Bus::io_write not matched in bus.cpp"
           bus_c_txt = bus_c_txt[:m_biw.end()] + "\n  leap_mmio_poll_reset();\n" + bus_c_txt[m_biw.end():]
@@ -339,7 +338,7 @@ jobs:
                       break
           open(gpuc_path, "w", encoding="utf-8").write(gpuc_txt)
 
-          # 9. Step 5 Module 3 + GXSTAT Poll-Yield: 30Hz/60Hz-Safe Gpu3D Geometry Culling (gpu3d.h & gpu3d.cpp)
+          # 9. Module 3 + Live 3D Vertex Sensor + GXSTAT Poll-Yield (gpu3d.h & gpu3d.cpp)
           g3dh_path = "dsperate_src/src/core/gpu/gpu3d.h"
           g3dh_txt = open(g3dh_path, "r", encoding="utf-8").read()
           g3dh_new, n_g3dh = re.subn(
@@ -357,6 +356,8 @@ jobs:
               'extern "C" bool g_leap_drop_3d_this_frame;\n'
               'extern "C" unsigned g_leap_swap_streak_60hz;\n'
               'extern "C" bool g_leap_recent_30_60hz;\n'
+              'extern "C" unsigned g_leap_frame_verts;\n'
+              'extern "C" unsigned g_leap_cull_did_drop;\n'
               'extern "C" void leap_mmio_poll_reset();\n'
               'extern "C" void leap_mmio_poll_observe(ds::NDS& nds, ds::Cpu cpu, ds::u32 addr, ds::u32 val);\n'
               'namespace { ds::u64 g_leap_prev_vblank_swaps = 0; ds::u32 g_leap_noswap_run = 100u; }\n'
@@ -411,19 +412,19 @@ jobs:
           g3d_txt = g3d_txt[:m_vb.end()] + vb_guard + g3d_txt[m_vb.end():]
 
           live_gx_drop = "(g_leap_drop_3d_this_frame && (nds_.gpu.leap_can_cull_engine_a(nds_.io.powcnt1) || nds_.gpu.leap_will_skip_next_display()))"
-          for fn_re, body_ins in [
-              (r"\bvoid\s+Gpu3D::calculate_lighting\s*\(\s*\)\s*\{", f"\n  if {live_gx_drop} return;\n"),
-              (r"\bvoid\s+Gpu3D::submit_vertex\s*\(\s*\)\s*\{", f"\n  if {live_gx_drop} return;\n"),
-          ]:
-              m_fn = re.search(fn_re, g3d_txt)
-              assert m_fn
-              g3d_txt = g3d_txt[:m_fn.end()] + body_ins + g3d_txt[m_fn.end():]
+          m_cl = re.search(r"\bvoid\s+Gpu3D::calculate_lighting\s*\(\s*\)\s*\{", g3d_txt)
+          assert m_cl
+          g3d_txt = g3d_txt[:m_cl.end()] + f"\n  if {live_gx_drop} return;\n" + g3d_txt[m_cl.end():]
+
+          m_sv = re.search(r"\bvoid\s+Gpu3D::submit_vertex\s*\(\s*\)\s*\{", g3d_txt)
+          assert m_sv
+          g3d_txt = g3d_txt[:m_sv.end()] + f"\n  ++g_leap_frame_verts;\n  if {live_gx_drop} {{ g_leap_cull_did_drop = 1u; return; }}\n" + g3d_txt[m_sv.end():]
 
           m_srt = re.search(r"\bvoid\s+Gpu3D::sort_list\s*\(\s*u32\s+(\w+)\s*,[^)]*\)\s*\{", g3d_txt)
           assert m_srt
           g3d_txt = g3d_txt[:m_srt.end()] + f"\n  if {live_gx_drop} {{ render_count_[{m_srt.group(1)}] = 0; return; }}\n" + g3d_txt[m_srt.end():]
           open(g3d_path, "w", encoding="utf-8").write(g3d_txt)
-          log_patch("[Mod3-GxCull30Hz] Added 30Hz/60Hz-safe Gpu3D geometry culling + GXSTAT poll-yield in gpu3d.cpp")
+          log_patch("[Mod3-GxCull+Sensor] Added live 3D vertex sensor + 30Hz/60Hz Gpu3D culling + GXSTAT poll-yield")
 
           # 10. Renderer3D AA + Hidden-Screen Cull + Optional Half-Y + Fog/Edge-Mark Toggle
           r3d_path = "dsperate_src/src/core/gpu/render3d.cpp"
@@ -612,7 +613,7 @@ jobs:
               il_txt[m_il.end():]
           )
 
-          # 12. Step 5 Module 2: True Scheduler ARM9 Clock Scaler (M/8) + CUT_PROBE9 = 320 in scheduler.h
+          # 12. Module 2: True Scheduler ARM9 Clock Scaler (M/8) + CUT_PROBE9 = 320 in scheduler.h
           sh_path = "dsperate_src/src/core/sched/scheduler.h"
           sh_txt = open(sh_path, "r", encoding="utf-8").read()
           sh_txt = sh_txt.replace('#include "core/cpu/cpu.h"', '#include "core/cpu/cpu.h"\nextern "C" unsigned g_leap_clk9_mul;\nextern "C" unsigned g_leap_clk9_recip;', 1)
@@ -649,10 +650,10 @@ jobs:
           audit.close()
           PYEOF
 
-          # 13. Write LeapsterGS v5 libretro.cpp Frontend
+          # 13. Write LeapsterGS Unified v5 libretro.cpp Frontend (with Automatic 2D/3D Scene Governor)
           cat << 'LR_EOF' > dsperate_lr_src/src/libretro.cpp
           // SPDX-License-Identifier: GPL-3.0-or-later
-          // DSperate LeapsterGS v5 Libretro Frontend
+          // DSperate LeapsterGS Unified v5 Libretro Frontend (Auto 2D/3D Governor + MMIO Poll-Yield + M/8 ARM9 Clock + 30Hz GxCull)
           #include "libretro.h"
           #include "core/nds.h"
           #include "core/profile.h"
@@ -691,6 +692,8 @@ jobs:
           bool g_leap_drop_3d_this_frame = false;
           unsigned g_leap_swap_streak_60hz = 0;
           bool g_leap_recent_30_60hz     = false;
+          unsigned g_leap_frame_verts    = 0;
+          unsigned g_leap_cull_did_drop  = 0;
           bool g_leap_r3d_half_y         = false;
           bool g_leap_r3d_no_post        = false;
           bool g_leap_thumb_idle         = true;
@@ -717,8 +720,10 @@ jobs:
           std::unique_ptr<ds::NDS> nds;
           std::string rom_path;
           bool jit_on = true, fastmem_on = true, skip_cap_on = true;
-          std::string active_timing = "fast", active_idle = "all+cut";
-          unsigned cfg_clk9_mul = 8;
+          bool auto_gov_on = true, gov_in_3d = false;
+          uint32_t gov_3d_hot = 0, gov_2d_calm = 0;
+          std::string manual_timing = "turbo", active_timing = "turbo", active_idle = "all+cut";
+          unsigned manual_clk9_mul = 8;
 
           enum class LayoutMode { Bottom = 0, Top = 1, Stacked = 2 };
           LayoutMode cfg_layout = LayoutMode::Bottom;
@@ -738,7 +743,7 @@ jobs:
 
           constexpr int FS_LIMIT = 2;
           enum class SkipMode { Off, AutoCb, Deadline1, Deadline2, Deadline3, Deadline4, Fixed1, Fixed2, Period };
-          SkipMode fs_mode = SkipMode::Deadline2;
+          SkipMode manual_fs_mode = SkipMode::Deadline2;
           bool fs_behind_cb = false, fs_in_skip = false, must_skip_next_call = false;
           int fs_left = 0, fs_blocks = 0;
           int64_t pace_debt_us = 0;
@@ -848,8 +853,10 @@ jobs:
           }
 
           void apply_arm9_timing_mode(const std::string& want_tm, bool initial) {
+            const std::string norm = (want_tm == "exact" || want_tm == "turbo") ? want_tm : "fast";
+            if (!initial && norm == active_timing) return;
             const bool prev_fast = ds::g_fast_timing;
-            active_timing = (want_tm == "exact" || want_tm == "turbo") ? want_tm : "fast";
+            active_timing = norm;
             ds::set_timing(active_timing.c_str());
           #if DSPERATE_JIT
             if (!initial && nds && jit_on) {
@@ -1055,14 +1062,15 @@ jobs:
             analog_decl = "Analog (CPAD) patch (restart); off";
             for (const std::string& n : analog_names) analog_decl += "|" + n;
             const retro_variable vars[] = {
-              {"dsperate_leap_timing", "LeapsterGS CPU Timing Model; fast|turbo|exact"},
-              {"dsperate_leap_clk9", "LeapsterGS ARM9 Clock Scale; 100%|75%|62%|50%"},
+              {"dsperate_leap_auto_gov", "LeapsterGS Unified 2D/3D Auto-Governor; enabled|disabled"},
+              {"dsperate_leap_timing", "LeapsterGS Manual CPU Timing; turbo|fast|exact"},
+              {"dsperate_leap_clk9", "LeapsterGS Manual ARM9 Clock; 100%|75%|62%|50%"},
               {"dsperate_leap_mmio_skip", "LeapsterGS Subroutine MMIO Poll Skip; enabled|disabled"},
               {"dsperate_leap_idle", "LeapsterGS Poll/Idle Loop Skip; all+cut|all|gxstat|off"},
               {"dsperate_leap_thumb_idle", "LeapsterGS 16-bit Thumb Poll Skip; enabled|disabled"},
               {"dsperate_leap_fastmem", "LeapsterGS Host Fastmem (restart); enabled|disabled"},
               {"dsperate_leap_quantum", "LeapsterGS Post-Boot Slice Quantum; 2048|3072|4096"},
-              {"dsperate_frameskip", "LeapsterGS Frameskip; deadline2|deadline3|deadline4|deadline1|fixed1|fixed2|auto|slotplus|disabled"},
+              {"dsperate_frameskip", "LeapsterGS Manual Frameskip; deadline2|deadline3|deadline4|deadline1|fixed1|fixed2|auto|slotplus|disabled"},
               {"dsperate_leap_skip_cap", "LeapsterGS Allow Capture Frameskip; enabled|disabled"},
               {"dsperate_leap_cull_3d", "LeapsterGS Cull Hidden Screen 2D/3D; enabled|disabled"},
               {"dsperate_leap_skip_3d_geom", "LeapsterGS Cull Skipped 3D Geometry; enabled|disabled"},
@@ -1087,15 +1095,23 @@ jobs:
           void refresh_live_options(bool initial) {
             if (initial) jit_on = (opt("dsperate_jit") != "disabled");
 
+            auto_gov_on = (opt("dsperate_leap_auto_gov") != "disabled");
+
             const std::string tm = opt("dsperate_leap_timing");
-            const std::string want_tm = (tm == "turbo" || tm == "exact") ? tm : "fast";
-            if (initial || want_tm != active_timing) apply_arm9_timing_mode(want_tm, initial);
+            manual_timing = (tm == "fast" || tm == "exact") ? tm : "turbo";
 
             const std::string c9 = opt("dsperate_leap_clk9");
-            if (c9 == "50%" || tm == "underclock2") cfg_clk9_mul = 4u;
-            else if (c9 == "62%") cfg_clk9_mul = 5u;
-            else if (c9 == "75%" || tm == "underclock1") cfg_clk9_mul = 6u;
-            else cfg_clk9_mul = 8u;
+            if (c9 == "50%") manual_clk9_mul = 4u;
+            else if (c9 == "62%") manual_clk9_mul = 5u;
+            else if (c9 == "75%") manual_clk9_mul = 6u;
+            else manual_clk9_mul = 8u;
+
+            if (!auto_gov_on) {
+              apply_arm9_timing_mode(manual_timing, initial);
+            } else if (initial) {
+              gov_in_3d = false; gov_3d_hot = 0; gov_2d_calm = 0;
+              apply_arm9_timing_mode("turbo", true);
+            }
 
             g_leap_mmio_poll_skip = (opt("dsperate_leap_mmio_skip") != "disabled");
 
@@ -1108,18 +1124,18 @@ jobs:
             g_leap_slice_quantum = (q == "3072") ? 3072 : (q == "4096") ? 4096 : 2048;
 
             const std::string f = opt("dsperate_frameskip");
-            if (f == "disabled") fs_mode = SkipMode::Off;
-            else if (f == "auto") fs_mode = SkipMode::AutoCb;
-            else if (f == "deadline1") fs_mode = SkipMode::Deadline1;
-            else if (f == "deadline3") fs_mode = SkipMode::Deadline3;
-            else if (f == "deadline4") fs_mode = SkipMode::Deadline4;
-            else if (f == "fixed1") fs_mode = SkipMode::Fixed1;
-            else if (f == "fixed2") fs_mode = SkipMode::Fixed2;
-            else if (f == "slotplus") fs_mode = SkipMode::Period;
-            else fs_mode = SkipMode::Deadline2;
+            if (f == "disabled") manual_fs_mode = SkipMode::Off;
+            else if (f == "auto") manual_fs_mode = SkipMode::AutoCb;
+            else if (f == "deadline1") manual_fs_mode = SkipMode::Deadline1;
+            else if (f == "deadline3") manual_fs_mode = SkipMode::Deadline3;
+            else if (f == "deadline4") manual_fs_mode = SkipMode::Deadline4;
+            else if (f == "fixed1") manual_fs_mode = SkipMode::Fixed1;
+            else if (f == "fixed2") manual_fs_mode = SkipMode::Fixed2;
+            else if (f == "slotplus") manual_fs_mode = SkipMode::Period;
+            else manual_fs_mode = SkipMode::Deadline2;
 
             skip_cap_on = (opt("dsperate_leap_skip_cap") != "disabled");
-            if (nds) nds->gpu.set_frameskip_capture(skip_cap_on && fs_mode != SkipMode::Off);
+            if (nds) nds->gpu.set_frameskip_capture(skip_cap_on && (auto_gov_on || manual_fs_mode != SkipMode::Off));
 
             g_leap_cull_hidden_3d = (opt("dsperate_leap_cull_3d") != "disabled");
             g_leap_skip_3d_geom   = (opt("dsperate_leap_skip_3d_geom") != "disabled");
@@ -1239,8 +1255,8 @@ jobs:
             if (!telemetry_on || tfp) return;
             tfp = std::fopen("/tmp/dsperate_telemetry.log", "w");
             if (tfp) {
-              std::fprintf(tfp, "=== DSperate v4.2.0 LeapsterGS Step 5 (MMIO Poll-Yield + ARM9 M/8 Clock + 30Hz GxCull + Crisp 3D) ===\n");
-              std::fprintf(tfp, "sec | wall | emu_ms | fps | r/skp | gxc | pskp | debt | cfg(tm:c9:idl:hy:gx)   | view  | blt | vcb | aud_ms | rss_kb | touch\n");
+              std::fprintf(tfp, "=== DSperate v4.2.0 LeapsterGS Unified Step 5 (Auto 2D/3D Gov + MMIO Poll-Yield + M/8 ARM9 Clock + 30Hz GxCull) ===\n");
+              std::fprintf(tfp, "sec | wall | emu_ms | fps | r/skp | gxc | pskp | debt | cfg(gov:tm:c9:fs)     | view  | blt | vcb | aud_ms | rss_kb | touch\n");
               std::fflush(tfp);
             }
           }
@@ -1282,7 +1298,7 @@ jobs:
           RETRO_API void retro_get_system_info(retro_system_info* info) {
             std::memset(info, 0, sizeof *info);
             info->library_name = "DSperate";
-            info->library_version = "v4.2.0-leapstergs-v5";
+            info->library_version = "v4.2.0-leapstergs-unified-v5";
             info->valid_extensions = "nds|zip";
             info->need_fullpath = true;
             info->block_extract = true;
@@ -1345,10 +1361,12 @@ jobs:
             std::vector<ds::u8>().swap(state_w.data());
             fs_behind_cb = fs_in_skip = must_skip_next_call = false;
             fs_left = fs_blocks = 0;
+            gov_in_3d = false; gov_3d_hot = 0; gov_2d_calm = 0;
             pace_debt_us = 0; tot_frames = 0; consec_skips = 0; fb_idx = 0;
             aud_primed = ola_ready = false; aud_deficit_frames = 0;
             rs_pos = 0; rs_prev_l = rs_prev_r = 0;
             g_leap_drop_3d_this_frame = false; g_leap_swap_streak_60hz = 0; g_leap_recent_30_60hz = false;
+            g_leap_frame_verts = 0; g_leap_cull_did_drop = 0;
             g_leap_mmio_poll_hits = 0; g_leap_clk9_mul = 8u; g_leap_clk9_recip = 65536u;
             std::memset(fb_out, 0, sizeof fb_out);
 
@@ -1366,8 +1384,8 @@ jobs:
               open_telemetry_log();
               if (tfp) {
                 const bool fm_live = nds->bus.view(ds::Cpu::ARM9) != nullptr;
-                std::fprintf(tfp, "[LOAD] path='%s' fm=%d timing=%s clk9=%u%% mmio_skp=%d idle=%s thumb=%d half3d=%d post=%d gxcull=%d rss=%uKB\n",
-                             rom_path.c_str(), fm_live ? 1 : 0, active_timing.c_str(), (cfg_clk9_mul * 100u) / 8u,
+                std::fprintf(tfp, "[LOAD] path='%s' fm=%d auto_gov=%d mmio_skp=%d idle=%s thumb=%d half3d=%d post=%d gxcull=%d rss=%uKB\n",
+                             rom_path.c_str(), fm_live ? 1 : 0, auto_gov_on ? 1 : 0,
                              g_leap_mmio_poll_skip ? 1 : 0, active_idle.c_str(), g_leap_thumb_idle ? 1 : 0,
                              g_leap_r3d_half_y ? 1 : 0, !g_leap_r3d_no_post ? 1 : 0, g_leap_skip_3d_geom ? 1 : 0, read_rss_kb());
                 std::fflush(tfp);
@@ -1399,7 +1417,8 @@ jobs:
           #endif
             nds->reset(); nds->setup_direct_boot();
             apply_sched_idle_settings();
-            nds->gpu.set_frameskip_capture(skip_cap_on && fs_mode != SkipMode::Off);
+            nds->gpu.set_frameskip_capture(skip_cap_on && (auto_gov_on || manual_fs_mode != SkipMode::Off));
+            gov_in_3d = false; gov_3d_hot = 0; gov_2d_calm = 0;
             pace_debt_us = 0; consec_skips = 0; must_skip_next_call = false;
             g_leap_drop_3d_this_frame = false; g_leap_swap_streak_60hz = 0; g_leap_recent_30_60hz = false;
             g_leap_clk9_mul = 8u; g_leap_clk9_recip = 65536u;
@@ -1412,25 +1431,39 @@ jobs:
             if (env_cb && env_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &vars_updated) && vars_updated)
               refresh_live_options(false);
 
-            // Apply post-boot ARM9 M/8 clock scale only after frame 180 on standard DS
-            const unsigned eff_mul = (nds && !nds->dsi && nds->frame_count > 180u) ? cfg_clk9_mul : 8u;
+            // Unified 2D/3D Scene Governor (post-boot >180 frames)
+            unsigned target_clk9_mul = manual_clk9_mul;
+            SkipMode eff_fs_mode = manual_fs_mode;
+            if (auto_gov_on) {
+              apply_arm9_timing_mode(gov_in_3d ? "fast" : "turbo", false);
+              if (gov_in_3d) {
+                const bool top_3d_shown = (cfg_layout == LayoutMode::Stacked) || view_top_toggle;
+                target_clk9_mul = 4u;   // 50% ARM9 clock locks heavy 3D games into clean 30 Hz internal updates
+                eff_fs_mode = top_3d_shown ? SkipMode::Deadline4 : SkipMode::Deadline3;
+              } else {
+                target_clk9_mul = 8u;   // 100% ARM9 clock + turbo prevents streaming/voice lag frames in 2D
+                eff_fs_mode = SkipMode::Deadline2;
+              }
+            }
+
+            const unsigned eff_mul = (nds && !nds->dsi && nds->frame_count > 180u) ? target_clk9_mul : 8u;
             g_leap_clk9_mul   = eff_mul;
             g_leap_clk9_recip = recip_for_mul(eff_mul);
 
             bool want_skip = false;
             uint32_t max_skips = 0u;
             if (tot_frames > 20u) {
-              if (fs_mode == SkipMode::Fixed1) {
+              if (eff_fs_mode == SkipMode::Fixed1) {
                 want_skip = ((tot_frames & 1u) == 0u);
-              } else if (fs_mode == SkipMode::Fixed2) {
+              } else if (eff_fs_mode == SkipMode::Fixed2) {
                 want_skip = ((tot_frames % 3u) != 2u);
                 max_skips = 2u;
                 consec_skips = want_skip ? (consec_skips + 1u) : 0u;
-              } else if (fs_mode == SkipMode::Deadline1 || fs_mode == SkipMode::Deadline2 ||
-                         fs_mode == SkipMode::Deadline3 || fs_mode == SkipMode::Deadline4) {
-                max_skips = (fs_mode == SkipMode::Deadline1) ? 1u
-                          : (fs_mode == SkipMode::Deadline2) ? 2u
-                          : (fs_mode == SkipMode::Deadline3) ? 3u : 4u;
+              } else if (eff_fs_mode == SkipMode::Deadline1 || eff_fs_mode == SkipMode::Deadline2 ||
+                         eff_fs_mode == SkipMode::Deadline3 || eff_fs_mode == SkipMode::Deadline4) {
+                max_skips = (eff_fs_mode == SkipMode::Deadline1) ? 1u
+                          : (eff_fs_mode == SkipMode::Deadline2) ? 2u
+                          : (eff_fs_mode == SkipMode::Deadline3) ? 3u : 4u;
                 if ((must_skip_next_call || pace_debt_us > 5500) && consec_skips < max_skips) {
                   want_skip = true;
                   ++consec_skips;
@@ -1546,7 +1579,7 @@ jobs:
               ds::input::apply(*nds, in);
             }
 
-            if (fs_mode == SkipMode::Period) {
+            if (eff_fs_mode == SkipMode::Period) {
               if (fs_left == 0) {
                 const bool sk = fs_behind_cb && fs_blocks < FS_LIMIT;
                 fs_blocks = sk ? fs_blocks + 1 : 0;
@@ -1555,19 +1588,16 @@ jobs:
               }
               --fs_left;
               nds->gpu.set_frame_skip(fs_in_skip);
-            } else if (fs_mode == SkipMode::AutoCb) {
+            } else if (eff_fs_mode == SkipMode::AutoCb) {
               nds->gpu.set_frame_skip(fs_behind_cb);
-            } else if (fs_mode == SkipMode::Deadline1 || fs_mode == SkipMode::Deadline2 || fs_mode == SkipMode::Deadline3 ||
-                       fs_mode == SkipMode::Deadline4 || fs_mode == SkipMode::Fixed1    || fs_mode == SkipMode::Fixed2) {
+            } else if (eff_fs_mode == SkipMode::Deadline1 || eff_fs_mode == SkipMode::Deadline2 || eff_fs_mode == SkipMode::Deadline3 ||
+                       eff_fs_mode == SkipMode::Deadline4 || eff_fs_mode == SkipMode::Fixed1    || eff_fs_mode == SkipMode::Fixed2) {
               nds->gpu.set_frame_skip(want_skip);
             } else {
               nds->gpu.set_frame_skip(false);
             }
 
-            // 30Hz + 60Hz safe 3D geometry culling:
-            // - Hidden 3D screen: always safe.
-            // - 60Hz game (swap streak >= 3): safe whenever next display skips.
-            // - 30Hz game (recent_30_60hz): safe whenever BOTH F+1 and F+2 will skip (consec_skips < max_skips), locking must_skip_next_call!
+            // 30Hz + 60Hz safe 3D geometry culling
             const bool hidden_3d = g_leap_cull_hidden_3d && nds->gpu.leap_can_cull_engine_a(nds->io.powcnt1);
             const bool skip_next_disp = nds->gpu.leap_will_skip_next_display();
             const bool skip_60hz_3d = g_leap_skip_3d_geom && (g_leap_swap_streak_60hz >= 3u) && skip_next_disp;
@@ -1575,11 +1605,25 @@ jobs:
                                       (max_skips >= 2u) && (consec_skips > 0u) && (consec_skips < max_skips) && (pace_debt_us > 9000);
             g_leap_drop_3d_this_frame = (tot_frames > 30u) && (hidden_3d || skip_60hz_3d || skip_30hz_3d);
             if (!hidden_3d && skip_30hz_3d) must_skip_next_call = true;
-            if (g_leap_drop_3d_this_frame) ++t_gx_cull;
+            g_leap_frame_verts = 0u;
+            g_leap_cull_did_drop = 0u;
 
             nds->run_frame();
             g_leap_drop_3d_this_frame = false;
+            if (g_leap_cull_did_drop) ++t_gx_cull;
             const uint64_t t_after_core = now_us();
+
+            // Update 2D/3D Scene Auto-Governor hysteresis from live 3D vertex submissions
+            if (nds->frame_count > 180u) {
+              const bool active_3d_hw = ((nds->io.powcnt1 & 0x000Cu) == 0x000Cu) && (g_leap_frame_verts >= 24u);
+              if (active_3d_hw) {
+                gov_2d_calm = 0u;
+                if (++gov_3d_hot >= 6u) gov_in_3d = true;
+              } else {
+                if (gov_3d_hot > 0u) --gov_3d_hot;
+                if (++gov_2d_calm >= 30u) { gov_in_3d = false; gov_3d_hot = 0u; }
+              }
+            }
 
             const bool frame_was_skipped = nds->gpu.will_skip_frame();
 
@@ -1638,12 +1682,15 @@ jobs:
               if (tfp && t_sec <= 600u) {
                 char rbuf[16], cfgbuf[32], tbuf[24], pbuf[64];
                 std::snprintf(rbuf, sizeof rbuf, "%u/%u", t_vreal, t_vskp);
-                std::snprintf(cfgbuf, sizeof cfgbuf, "%s:%u:%s:%d:%d",
+                const char* gov_tag = !auto_gov_on ? "MAN" : (gov_in_3d ? "A3D" : "A2D");
+                const char* fs_tag  = (eff_fs_mode == SkipMode::Deadline4) ? "d4"
+                                    : (eff_fs_mode == SkipMode::Deadline3) ? "d3"
+                                    : (eff_fs_mode == SkipMode::Deadline2) ? "d2" : "fs";
+                std::snprintf(cfgbuf, sizeof cfgbuf, "%s:%s:%u:%s",
+                              gov_tag,
                               active_timing.substr(0, 4).c_str(),
-                              (cfg_clk9_mul * 100u) / 8u,
-                              active_idle.c_str(),
-                              g_leap_r3d_half_y ? 1 : 0,
-                              g_leap_skip_3d_geom ? 1 : 0);
+                              (eff_mul * 100u) / 8u,
+                              fs_tag);
                 if (t_tch_f > 0u) std::snprintf(tbuf, sizeof tbuf, "%d,%d(%u)", t_last_tx, t_last_ty, t_tch_f);
                 else std::snprintf(tbuf, sizeof tbuf, "m%d:-", touch_mode);
                 pbuf[0] = '\0';
@@ -1653,7 +1700,7 @@ jobs:
                 }
                 const char* vname = (cfg_layout == LayoutMode::Stacked) ? "STACK" : (view_top_toggle ? "TOP" : "BTM");
                 std::fprintf(tfp,
-                             "%3u | %4u | %6u | %3u | %-5s | %3u | %4u | %4u | %-22s | %-5s | %3u | %3u | %6u | %6u | %s%s\n",
+                             "%3u | %4u | %6u | %3u | %-5s | %3u | %4u | %4u | %-21s | %-5s | %3u | %3u | %6u | %6u | %s%s\n",
                              t_sec,
                              unsigned((t_end - t_win_us) / 1000ULL),
                              unsigned(t_emu_us / 1000ULL),
@@ -1858,7 +1905,7 @@ jobs:
             -U__ARM_NEON -U__ARM_NEON__ -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
             -fno-stack-protector -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections \
             -O3 -DNDEBUG -std=c++17 -flto -fno-fat-lto-objects \
-            -DDSPERATE_JIT=1 -DDSPERATE_JIT_A32=1 -DDSPERATE_LR_VERSION=\"v4.2.0-leapstergs-v5\" \
+            -DDSPERATE_JIT=1 -DDSPERATE_JIT_A32=1 -DDSPERATE_LR_VERSION=\"v4.2.0-leapstergs-unified-v5\" \
             -I/work/dsperate_lr_src/include -I/work/dsperate_src/src \
             -c /work/dsperate_lr_src/src/libretro.cpp -o /tmp/libretro_leapstergs.o
 
@@ -1922,11 +1969,11 @@ jobs:
           } >> /work/dsperate_step5_audit.txt
           DOCKER_EOF
 
-      - name: Upload LeapsterGS DSperate Step 5 Core + Info + Audit Report
+      - name: Upload LeapsterGS DSperate Unified Step 5 Core + Info + Audit Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dsperate_libretro_leapstergs_step5
+          name: dsperate_libretro_leapstergs_unified_step5
           path: |
             dsperate_libretro.so
             dsperate_libretro.info
