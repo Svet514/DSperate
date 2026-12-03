@@ -159,7 +159,7 @@ jobs:
           open(hc_path, "w", encoding="utf-8").write(hc_txt[:m_hc.end()] + "\n  if (!std::getenv(\"DS_HOST_CORES\")) return 1u;\n" + hc_txt[m_hc.end():])
           log_patch("[SingleCore] Installed inline LineWorker + locked host_cores() to 1u")
 
-          # 3. RAM & Fastmem Trims + Zero-Cost Fastmem Fault/mprotect Counter (fastmem.cpp)
+          # 3. RAM & Fastmem Trims + PROT_-Verified Fastmem Fault/mprotect Counter (fastmem.cpp)
           tc_path = "dsperate_src/src/core/gpu/texcache.h"
           tc_new, n_tc = re.subn(r"BUDGET_BYTES\s*=\s*24u\s*<<\s*20", "BUDGET_BYTES = 4u << 20", open(tc_path, "r", encoding="utf-8").read())
           assert n_tc == 1
@@ -183,17 +183,35 @@ jobs:
           open(pt_path, "w", encoding="utf-8").write(pt_new)
 
           fm_path = "dsperate_src/src/core/mem/fastmem.cpp"
-          fm_txt = open(fm_path, "r", encoding="utf-8").read()
+          fm_raw = open(fm_path, "r", encoding="utf-8").read()
           fm_hdr = (
+              '#include <cstddef>\n'
+              '#include <sys/types.h>\n'
               '#include <sys/mman.h>\n'
               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_fmf;\n'
               'static inline int leap_mprotect_cnt(void* a, size_t l, int p) { ++g_leap_diag_fmf; return ::mprotect(a, l, p); }\n'
               'static inline void* leap_mmap_cnt(void* a, size_t l, int p, int f, int fd, off_t o) { if (f & MAP_FIXED) ++g_leap_diag_fmf; return ::mmap(a, l, p, f, fd, o); }\n'
           )
-          fm_txt, n_mp = re.subn(r"(?<!::)\bmprotect\s*\(", "leap_mprotect_cnt(", fm_txt)
-          fm_txt, n_mm = re.subn(r"(?<!::)\bmmap\s*\(", "leap_mmap_cnt(", fm_txt)
-          open(fm_path, "w", encoding="utf-8").write(fm_hdr + fm_txt)
-          log_patch(f"[V9-FastmemDiag] Hooked fastmem.cpp mprotect={n_mp}, mmap={n_mm} for zero-cost fmf counter")
+          def wrap_posix_mm(txt, fn_name, repl_name):
+              out_l, last_p, cnt = [], 0, 0
+              for m in re.finditer(rf"(?<!::)\b{fn_name}\s*\(", txt):
+                  p, d = m.end(), 1
+                  while p < len(txt) and d > 0:
+                      if txt[p] == '(': d += 1
+                      elif txt[p] == ')': d -= 1
+                      p += 1
+                  if "PROT_" in txt[m.end():p]:
+                      out_l.append(txt[last_p:m.start()])
+                      out_l.append(f"{repl_name}(")
+                      last_p = m.end()
+                      cnt += 1
+              out_l.append(txt[last_p:])
+              return "".join(out_l), cnt
+
+          fm_raw, c_mp = wrap_posix_mm(fm_raw, "mprotect", "leap_mprotect_cnt")
+          fm_raw, c_mm = wrap_posix_mm(fm_raw, "mmap", "leap_mmap_cnt")
+          open(fm_path, "w", encoding="utf-8").write(fm_hdr + fm_raw)
+          log_patch(f"[V9-FastmemDiag] PROT_-verified mprotect={c_mp}, mmap={c_mm} for zero-cost fmf counter")
 
           cam_h_path = "dsperate_src/src/core/io/dsi_camera.h"
           cam_h_txt = open(cam_h_path, "r", encoding="utf-8").read()
@@ -216,7 +234,7 @@ jobs:
               cam_cpp_txt = cam_cpp_txt[:m_si.end()] + f"\n  if (!{m_si.group(1)}) return;\n" + cam_cpp_txt[m_si.end():]
           open(cam_cpp_path, "w", encoding="utf-8").write(cam_cpp_txt)
 
-          # 4. Brace-Safe Post-BLX R_BUDGET (r9) Reload in a32/stubs.cpp + JIT/Interp Diagnostic Counters
+          # 4. Brace-Safe Post-BLX R_BUDGET (r9) Reload in a32/stubs.cpp + Statement-Safe JIT/Interp Counters
           sp = "dsperate_src/src/core/cpu/jit/a32/stubs.cpp"
           st = open(sp, "r", encoding="utf-8").read()
           out, last, n_st = [], 0, 0
@@ -248,7 +266,23 @@ jobs:
 
           rt_path = "dsperate_src/src/core/cpu/jit/runtime.cpp"
           rt_txt = 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_jtx;\n' + open(rt_path, "r", encoding="utf-8").read()
-          rt_txt, n_jtx = re.subn(r"(\bprof::JIT_TX\b)", r"(++g_leap_diag_jtx, \1)", rt_txt)
+          hooked_jtx = False
+          m_jtx = re.search(r"([{};]\s*)((?:ds::)?(?:prof::|PROF_)[^\n;]*\bJIT_TX\b[^\n;]*;)", rt_txt)
+          if m_jtx:
+              rt_txt = rt_txt[:m_jtx.start()] + m_jtx.group(1) + "++g_leap_diag_jtx; " + m_jtx.group(2) + rt_txt[m_jtx.end():]
+              hooked_jtx = True
+          else:
+              jtx_pos = rt_txt.find("JIT_TX")
+              if jtx_pos > 0:
+                  best_open = -1
+                  for m_fn in re.finditer(r"\b(?!if\b|for\b|while\b|switch\b)[\w:~]+\s*\([^;{}]*\)\s*\{", rt_txt):
+                      if m_fn.end() <= jtx_pos:
+                          _, fn_close = span_block(rt_txt, m_fn.end())
+                          if fn_close > jtx_pos:
+                              best_open = m_fn.end()
+                  if best_open > 0:
+                      rt_txt = rt_txt[:best_open] + "\n  ++g_leap_diag_jtx;\n" + rt_txt[best_open:]
+                      hooked_jtx = True
           open(rt_path, "w", encoding="utf-8").write(rt_txt)
 
           itp_path = "dsperate_src/src/core/cpu/interp/interp.cpp"
@@ -257,7 +291,7 @@ jobs:
           if m_itp:
               itp_txt = itp_txt[:m_itp.end()] + "\n  ++g_leap_diag_itp;\n" + itp_txt[m_itp.end():]
           open(itp_path, "w", encoding="utf-8").write(itp_txt)
-          log_patch(f"[V9-JitDiag] Hooked runtime.cpp JIT_TX={n_jtx}, interp_entry={bool(m_itp)}")
+          log_patch(f"[V9-JitDiag] Statement-safe JIT_TX={hooked_jtx}, interp_entry={bool(m_itp)}")
 
           # 5. Streamlined io.cpp & bus.cpp (Purged pskp streak drag; kept DISPSTAT guard, DIV/SQRT skip, HBlank DMA mask)
           ioh_path = "dsperate_src/src/core/io/io.h"
@@ -404,7 +438,6 @@ jobs:
           _, _, vbs_args  = vbs_ohb
           orig_stmt = oss_b[s0:s1]
           vb_cb = ", ".join(vbs_args[2:])
-          # Only call step_engine on coalesced skip_frame_ lines if on_hblank itself calls step_engine unconditionally
           need_step = ("step_engine" in ohb_b) and not re.search(r"if\s*\(\s*!skip_frame_", ohb_b)
           step_snip = "if (line_ < 192u) { step_engine(0, line_); step_engine(1, line_); } " if need_step else ""
           rep = (
@@ -798,6 +831,7 @@ jobs:
           audit.write("[Audit-SchedulerArm7AndCut]\n" + "\n".join(a7_audit[:50]) + "\n")
 
           cut_hash_helper = '''
+          #include <algorithm>
           static inline ds::u64 leap_cut_hash(const ds::CpuContext& c) {
             ds::u32 h0 = c.hot.cpsr ^ 0x811C9DC5u, h1 = 0x9E3779B9u;
             for (int r = 0; r < 16; r += 2) {
@@ -809,7 +843,6 @@ jobs:
           '''
           sc_txt = cut_hash_helper + "\n" + sc_raw
 
-          # Replace cut_seen & cut_note bodies with O(1) 2-way 256-slot PC-indexed lookup
           m_cs = re.search(r"\bbool\s+Scheduler::cut_seen\s*\(\s*int\s+(\w+)\s*,\s*const\s+CpuContext\s*&\s*(\w+)\s*\)\s*const\s*\{", sc_txt)
           assert m_cs
           cs_i, cs_c = m_cs.group(1), m_cs.group(2)
@@ -850,12 +883,16 @@ jobs:
           if m_cr:
               cr_i, cr_c = m_cr.group(1), m_cr.group(2)
               cr_b, cr_e = span_block(sc_txt, m_cr.end())
+              cr_b = f"\n  const s32 _had_held = cut_held_[{cr_i}];" + cr_b
               cr_b = re.sub(r"\breturn\s+true\s*;", "{ ++g_leap_diag_cut_h; return true; }", cr_b)
-              cr_b = re.sub(r"\breturn\s+false\s*;", f"{{ if (cut_ok({cr_c})) cut_note({cr_i}, {cr_c}); return false; }}", cr_b)
+              cr_b = re.sub(
+                  r"\breturn\s+false\s*;",
+                  f"{{ if (_had_held > 0 && !{cr_c}.halted && !{cr_c}.hot.irq_pending) cut_note({cr_i}, {cr_c}); return false; }}",
+                  cr_b
+              )
               sc_txt = sc_txt[:m_cr.end()] + cr_b + sc_txt[cr_e:]
-          log_patch("[V9-IdleCut256] Installed O(1) 2-way 256-slot PC-indexed idle_cut cache + probe-miss note")
+          log_patch("[V9-IdleCut256] Installed O(1) 2-way 256-slot PC-indexed idle_cut cache + guarded probe-miss note")
 
-          # Hook SliceNext Scheduler::slice_next() & count_slice() for zero-cost cycle/slice counters
           m_sn = re.search(r"\bSliceNext\s+Scheduler::slice_next\s*\(\s*\)\s*\{", sc_txt)
           if m_sn:
               sn_cnt = """
@@ -873,7 +910,6 @@ jobs:
           if m_csl:
               sc_txt = sc_txt[:m_csl.end()] + "\n  ++g_leap_diag_slices;\n" + sc_txt[m_csl.end():]
 
-          # Adaptive CUT_PROBE9 (M/16) & branchless SLICE_QUANTUM
           sc_txt = re.sub(
               r"\bCUT_PROBE9\b",
               "((g_leap_clk9_mul < 16u) ? std::max<s32>(64, (g_leap_probe9 * static_cast<s32>(g_leap_clk9_mul)) >> 4) : static_cast<s32>(g_leap_probe9))",
@@ -881,29 +917,26 @@ jobs:
           )
           sc_txt = re.sub(r"\bSLICE_QUANTUM\b", "static_cast<s64>(g_leap_slice_quantum)", sc_txt)
 
-          # Comprehensive all-forms ARM7 post-boot clock scaler (1 = 33.5MHz, 2 = 16.8MHz 50%)
+          # Lockstep ARM7 post-boot clock scaler (1 = 33.5MHz, 2 = 16.8MHz 50%; zero nonlocal keywords)
           sh7 = "((!dsi_) ? g_leap_shift7 : 1u)"
           sc_cand, n_rs7 = re.subn(r"\brunning_shift_\s*=\s*1u?\s*;", f"running_shift_ = {sh7};", sc_txt)
-          n_b7 = 0
-          sc_cand, k = re.subn(r"\barm7_debt_\s*/\s*2u?\b", f"(arm7_debt_ / (s64{{1}} << {sh7}))", sc_cand); n_b7 += k
-          sc_cand, k = re.subn(r"\barm7_debt_\s*>>\s*1u?\b", f"(arm7_debt_ >> {sh7})", sc_cand); n_b7 += k
-          if n_b7 == 0:
+          cnt_b7 = [0]
+          sc_cand, k = re.subn(r"\barm7_debt_\s*/\s*2u?\b", f"(arm7_debt_ / (s64{{1}} << {sh7}))", sc_cand); cnt_b7[0] += k
+          sc_cand, k = re.subn(r"\barm7_debt_\s*>>\s*1u?\b", f"(arm7_debt_ >> {sh7})", sc_cand); cnt_b7[0] += k
+          if cnt_b7[0] == 0:
               def repl_b7_line(m):
-                  nonlocal n_b7
                   rhs = m.group(2)
-                  rhs2, c = re.subn(r"/\s*2u?\b", f"/ (s64{{1}} << {sh7})", rhs, count=1)
-                  if not c:
-                      rhs2, c = re.subn(r">>\s*1u?\b", f">> {sh7}", rhs, count=1)
-                  if c:
-                      n_b7 += 1
-                      return f"{m.group(1)}{rhs2};"
+                  for pat, rep_s in [(r"/\s*2u?\b", f"/ (s64{{1}} << {sh7})"), (r">>\s*1u?\b", f">> {sh7}")]:
+                      rhs2, c = re.subn(pat, rep_s, rhs, count=1)
+                      if c:
+                          cnt_b7[0] += 1
+                          return f"{m.group(1)}{rhs2};"
                   return m.group(0)
-              sc_cand = re.sub(r"(\bbudget7\s*=\s*)([^;]+);", repl_b7_line, sc_cand)
+              sc_cand = re.sub(r"((?:budget7|b7|avail7|want7)\s*=\s*)([^;]+);", repl_b7_line, sc_cand)
 
-          n_d7 = 0
+          cnt_d7 = [0]
           def repl_d7(m):
-              nonlocal n_d7
-              op, rhs = m.group(1), m.group(2)
+              lhs, rhs = m.group(1), m.group(2)
               for pat, rep_s in [
                   (r"<<\s*1u?\b", f"<< {sh7}"),
                   (r"\*\s*2u?\b", f"* (s64{{1}} << {sh7})"),
@@ -911,129 +944,21 @@ jobs:
               ]:
                   rhs2, c = re.subn(pat, rep_s, rhs, count=1)
                   if c:
-                      n_d7 += 1
-                      return f"arm7_debt_ {op} {rhs2};"
+                      cnt_d7[0] += 1
+                      return f"{lhs}{rhs2};"
               return m.group(0)
-          sc_cand = re.sub(r"\barm7_debt_\s*(-=|\+=)\s*([^;]+);", repl_d7, sc_cand)
+          sc_cand = re.sub(r"(\barm7_debt_\s*(?:-=|\+=|=)\s*)([^;]+);", repl_d7, sc_cand)
 
-          if n_rs7 >= 1 and n_b7 >= 1 and n_d7 >= 1:
+          if n_rs7 >= 1 and n_rs7 == cnt_b7[0] and n_rs7 == cnt_d7[0]:
               sc_txt = sc_cand
-              log_patch(f"[V9-Clk7Shift] Activated post-boot ARM7 shift scaler (rs={n_rs7}, b7={n_b7}, d7={n_d7})")
+              log_patch(f"[V9-Clk7Shift] Activated lockstep ARM7 shift scaler (rs={n_rs7}, b7={cnt_b7[0]}, d7={cnt_d7[0]})")
           else:
-              log_patch(f"[V9-Clk7Shift] Skipped ARM7 shift scaler (rs={n_rs7}, b7={n_b7}, d7={n_d7} — see [Audit-SchedulerArm7AndCut])")
+              log_patch(f"[V9-Clk7Shift] Left ARM7 stock (rs={n_rs7}, b7={cnt_b7[0]}, d7={cnt_d7[0]} — see [Audit-SchedulerArm7AndCut])")
 
           open(sc_path, "w", encoding="utf-8").write(sc_txt)
           audit.close()
           PYEOF
-          python3 - << 'VERIFY_EOF'
-          import re, subprocess
-
-          audit = open("dsperate_step9_audit.txt", "a+", encoding="utf-8")
-          audit.seek(0)
-          prev_audit = audit.read()
-
-          def span_block(txt, open_brace_end):
-              p, d = open_brace_end, 1
-              while p < len(txt) and d > 0:
-                  if txt[p] == '{': d += 1
-                  elif txt[p] == '}': d -= 1
-                  p += 1
-              return txt[open_brace_end:p - 1], p - 1
-
-          # 1. Replace runtime.cpp macro-sensitive JIT_TX hook with function-entry statement hook
-          subprocess.run(["git", "-C", "dsperate_src", "checkout", "--", "src/core/cpu/jit/runtime.cpp"], check=True)
-          rt_path = "dsperate_src/src/core/cpu/jit/runtime.cpp"
-          rt_txt = 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_jtx;\n' + open(rt_path, "r", encoding="utf-8").read()
-          jtx_pos = rt_txt.find("JIT_TX")
-          hooked_jtx = False
-          if jtx_pos > 0:
-              best_open = -1
-              for m_fn in re.finditer(r"\b[\w:~]+\s*\([^;{}]*\)\s*\{", rt_txt):
-                  if m_fn.end() <= jtx_pos:
-                      _, fn_close = span_block(rt_txt, m_fn.end())
-                      if fn_close > jtx_pos:
-                          best_open = m_fn.end()
-              if best_open > 0:
-                  rt_txt = rt_txt[:best_open] + "\n  ++g_leap_diag_jtx;\n" + rt_txt[best_open:]
-                  hooked_jtx = True
-          open(rt_path, "w", encoding="utf-8").write(rt_txt)
-          audit.write(f"[V9-VerifyJtx] Statement-safe JIT_TX function hook applied={hooked_jtx}\n")
-
-          # 2. Re-apply parenthesis-balanced PROT_-verified mmap/mprotect wrapper in fastmem.cpp
-          subprocess.run(["git", "-C", "dsperate_src", "checkout", "--", "src/core/mem/fastmem.cpp"], check=True)
-          fm_path = "dsperate_src/src/core/mem/fastmem.cpp"
-          fm_raw = open(fm_path, "r", encoding="utf-8").read()
-          fm_hdr = (
-              '#include <sys/mman.h>\n'
-              'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_fmf;\n'
-              'static inline int leap_mprotect_cnt(void* a, size_t l, int p) { ++g_leap_diag_fmf; return ::mprotect(a, l, p); }\n'
-              'static inline void* leap_mmap_cnt(void* a, size_t l, int p, int f, int fd, off_t o) { if (f & MAP_FIXED) ++g_leap_diag_fmf; return ::mmap(a, l, p, f, fd, o); }\n'
-          )
-          def wrap_posix_mm(txt, fn_name, repl_name):
-              out, last, cnt = [], 0, 0
-              for m in re.finditer(rf"(?<!::)\b{fn_name}\s*\(", txt):
-                  p, d = m.end(), 1
-                  while p < len(txt) and d > 0:
-                      if txt[p] == '(': d += 1
-                      elif txt[p] == ')': d -= 1
-                      p += 1
-                  if "PROT_" in txt[m.end():p]:
-                      out.append(txt[last:m.start()])
-                      out.append(f"{repl_name}(")
-                      last = m.end()
-                      cnt += 1
-              out.append(txt[last:])
-              return "".join(out), cnt
-
-          fm_raw, c_mp = wrap_posix_mm(fm_raw, "mprotect", "leap_mprotect_cnt")
-          fm_raw, c_mm = wrap_posix_mm(fm_raw, "mmap", "leap_mmap_cnt")
-          open(fm_path, "w", encoding="utf-8").write(fm_hdr + fm_raw)
-          audit.write(f"[V9-VerifyFastmem] PROT_-verified mprotect={c_mp}, mmap={c_mm}\n")
-
-          # 3. Verify Scheduler::cut_ok inside cut_resolve & fallback ARM7 shift matcher if Part 1 skipped
-          sc_path = "dsperate_src/src/core/sched/scheduler.cpp"
-          sc_txt = open(sc_path, "r", encoding="utf-8").read()
-          m_cok = re.search(r"\bbool\s+Scheduler::cut_ok\s*\([^)]*\)\s*const\s*\{", sc_txt)
-          if m_cok:
-              cok_b, _ = span_block(sc_txt, m_cok.end())
-              if "cycle_budget" in cok_b:
-                  sc_txt = re.sub(r"if\s*\(\s*cut_ok\((\w+)\)\s*\)\s*cut_note\(", r"if (!\1.halted && !\1.hot.irq_pending) cut_note(", sc_txt)
-                  audit.write("[V9-VerifyCutOk] Bypassed cycle_budget check inside post-restore cut_resolve note\n")
-
-          if "[V9-Clk7Shift] Skipped" in prev_audit:
-              sh7 = "((!dsi_) ? g_leap_shift7 : 1u)"
-              cand, n_rs = re.subn(r"\brunning_shift_\s*=\s*1u?\s*;", f"running_shift_ = {sh7};", sc_txt)
-              n_b7, n_d7 = 0, 0
-              # Match local-debt shift/div near ARM7 budget calculation and `arm7_debt_ = ...` assignment
-              def repl_a7_assign(m):
-                  nonlocal n_d7
-                  lhs, rhs = m.group(1), m.group(2)
-                  for pat, rep_s in [(r"<<\s*1u?\b", f"<< {sh7}"), (r"\*\s*2u?\b", f"* (s64{{1}} << {sh7})")]:
-                      rhs2, c = re.subn(pat, rep_s, rhs, count=1)
-                      if c:
-                          n_d7 += 1
-                          return f"{lhs}{rhs2};"
-                  return m.group(0)
-              cand = re.sub(r"(\barm7_debt_\s*(?:-=|=)\s*)([^;]+);", repl_a7_assign, cand)
-              def repl_b7_any(m):
-                  nonlocal n_b7
-                  lhs, rhs = m.group(1), m.group(2)
-                  for pat, rep_s in [(r">>\s*1u?\b", f">> {sh7}"), (r"/\s*2u?\b", f"/ (s64{{1}} << {sh7})")]:
-                      rhs2, c = re.subn(pat, rep_s, rhs, count=1)
-                      if c:
-                          n_b7 += 1
-                          return f"{lhs}{rhs2};"
-                  return m.group(0)
-              cand = re.sub(r"((?:budget7|b7|avail7|want7)\s*=\s*)([^;]+);", repl_b7_any, cand)
-              if n_rs >= 1 and n_rs == n_b7 and n_rs == n_d7:
-                  sc_txt = cand
-                  audit.write(f"[V9-VerifyClk7] Fallback lockstep ARM7 shift activated (rs={n_rs}, b7={n_b7}, d7={n_d7})\n")
-              else:
-                  audit.write(f"[V9-VerifyClk7] Left ARM7 stock (rs={n_rs}, b7={n_b7}, d7={n_d7})\n")
-
-          open(sc_path, "w", encoding="utf-8").write(sc_txt)
-          audit.close()
-          VERIFY_EOF
+          python3 -c 'p="dsperate_src/src/core/sched/scheduler.cpp"; t=open(p,"r",encoding="utf-8").read(); open(p,"w",encoding="utf-8").write("#include \"core/sched/scheduler.h\"\n"+t)'
 
           cat << 'LR_EOF' > dsperate_lr_src/src/libretro.cpp
           // SPDX-License-Identifier: GPL-3.0-or-later
@@ -1853,9 +1778,9 @@ jobs:
                 eff_fs_mode = top_3d_shown ? SkipMode::Deadline4 : SkipMode::Deadline3;
               } else {
                 apply_arm9_timing_mode(Arm9Timing::SuperTurbo, false);
-                target_clk9_mul16 = 16u;  // 100% ARM9 sweet spot
+                target_clk9_mul16 = 16u;
                 target_quantum    = 4260;
-                g_leap_probe9     = 256;  // Restored 256-cycle probe eliminates short-probe misses
+                g_leap_probe9     = 256;
                 g_leap_fast_cart  = cart_2cyc_opt;
                 eff_fs_mode = (pace_debt_us > 44000) ? SkipMode::Deadline5
                             : (pace_debt_us > 34000) ? SkipMode::Deadline4
