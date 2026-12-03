@@ -852,60 +852,162 @@ jobs:
               print(msg)
               audit.write(msg + "\n")
 
-          # 1. Re-apply brace-safe A32 JIT slow-load R_BUDGET sync in a32/stubs.cpp
-          subprocess.run(["git", "-C", "dsperate_src", "checkout", "--", "src/core/cpu/jit/a32/stubs.cpp"], check=True)
+          # Reset the 3 files refined here to pristine upstream so patches apply cleanly without nested regexes
+          subprocess.run(
+              ["git", "-C", "dsperate_src", "checkout", "--",
+               "src/core/cpu/jit/a32/stubs.cpp",
+               "src/core/io/io.cpp",
+               "src/core/gpu/gpu.cpp"],
+              check=True
+          )
+
+          # 1. Brace-safe post-blx R_BUDGET (r9) reload in a32/stubs.cpp
           sp = "dsperate_src/src/core/cpu/jit/a32/stubs.cpp"
           st = open(sp, "r", encoding="utf-8").read()
           out, last, n_st = [], 0, 0
-          for m in re.finditer(r"(\w+)\.blx\s*\(\s*(\w+)\s*\)\s*;", st):
+          for m in re.finditer(r"(\w+)\.blx\s*\(\s*([^)]+)\s*\)\s*;", st):
               em = m.group(1)
-              bw = st[max(0, m.start() - 700):m.start()]
-              aw = st[m.end():min(len(st), m.end() + 450)]
-              near = st[max(0, m.start() - 260):min(len(st), m.end() + 260)]
-              if "slice_next" in bw or "run_loop" in bw or "OFF_BUDGET" in near:
+              bw = st[max(0, m.start() - 650):m.start()]
+              pre_near  = st[max(0, m.start() - 280):m.start()]
+              post_near = st[m.end():min(len(st), m.end() + 280)]
+              if "slice_next" in bw:
                   continue
-              if not any(k in bw.lower() for k in ("read", "load", "ldr")):
+              if not any(k in bw for k in ("read8", "read16", "read32", "io_read", "load")):
                   continue
-              wrapped = (
-                  f"{{ {em}.emit(0xE52D0004u); {em}.emit(0xE2890001u); {em}.emit(0xE58B0000u | OFF_BUDGET); "
-                  f"{em}.emit(0xE49D0004u); {m.group(0)} "
-                  f"{em}.emit(0xE59B9000u | OFF_BUDGET); {em}.emit(0xE2499001u); }}"
+              pre = "" if "OFF_BUDGET" in pre_near else (
+                  f"{em}.emit(0xE52D0004u); {em}.emit(0xE2890001u); "
+                  f"{em}.emit(0xE58B0000u | OFF_BUDGET); {em}.emit(0xE49D0004u); "
               )
-              out.append(st[last:m.start()])
-              out.append(wrapped)
-              last = m.end()
-              n_st += 1
+              post = "" if "OFF_BUDGET" in post_near else (
+                  f" {em}.emit(0xE59B9000u | OFF_BUDGET); {em}.emit(0xE2499001u);"
+              )
+              if pre or post:
+                  out.append(st[last:m.start()])
+                  out.append(f"{{ {pre}{m.group(0)}{post} }}")
+                  last = m.end()
+                  n_st += 1
+          assert n_st >= 1, "No A32 slow-load blx site matched in a32/stubs.cpp"
           out.append(st[last:])
           open(sp, "w", encoding="utf-8").write("".join(out))
           log_fix(f"[V7-VerifyStubs] Brace-safe R_BUDGET sync applied at {n_st} A32 load-stub blx site(s)")
 
-          # 2. Ensure DIVCNT/SQRTCNT busy-skip in io.cpp uses Scheduler::armed(EventId::Div/Sqrt) + DISPSTAT HBlank guard
+          # 2. Clean pristine patch of io.cpp (IME-safe 2-reg poll-skip + EventId::Div/Sqrt skip + 2-cycle fast cart)
           iop = "dsperate_src/src/core/io/io.cpp"
           iot = open(iop, "r", encoding="utf-8").read()
-          iot = 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_hb_poll_guard;\n' + iot
-          iot = re.sub(
-              r"if\s*\(\s*leap_is_pure_poll_io\(([^)]+)\)\s*\)\s*\{\s*leap_mmio_poll_observe\(([^;]+)\);\s*\}",
-              r"if (leap_is_pure_poll_io(\1)) { if ((addr & ~2u) == 0x04000004u && nds_.gpu.line() < 192u) g_leap_hb_poll_guard = 30u; leap_mmio_poll_observe(\2); }",
-              iot, count=1
-          )
-          iot, n_dv = re.subn(
-              r"const\s+u64\s+rdy\s*=\s*[^;]+;\s*const\s+u64\s+nw\s*=\s*nds_sched_now\(\)\s*;\s*if\s*\([^)]+\)\s*\{\s*const\s+s32\s+skip[^}]+\}",
-              "const EventId _ev = (addr == 0x04000280u) ? EventId::Div : EventId::Sqrt;\n"
-              "    if (nds_.sched.armed(_ev) && nds_.sched.running() == nds_.arm9.get() && nds_.arm9->hot.cycle_budget > 8) {\n"
-              "      nds_.arm9->hot.cycle_budget = 0; ++g_leap_mmio_poll_hits;\n    }",
-              iot, count=1, flags=re.S
-          )
-          assert n_dv == 1, "DIV/SQRT block replacement failed in io.cpp"
-          open(iop, "w", encoding="utf-8").write(iot)
-          log_fix("[V7-VerifyIo] Verified EventId::Div/Sqrt armed skip + active-line DISPSTAT HBlank guard")
+          poll_impl = r'''
+          #include "core/nds.h"
+          #define LEAP_HIDDEN __attribute__((visibility("hidden")))
+          extern "C" LEAP_HIDDEN bool g_leap_mmio_poll_skip;
+          extern "C" LEAP_HIDDEN bool g_leap_fast_cart;
+          extern "C" LEAP_HIDDEN unsigned g_leap_mmio_poll_hits;
 
-          # 3. Re-apply parenthesis-balanced HBlank coalescing in gpu.cpp (safe with lambdas & DISPSTAT poll guard)
-          subprocess.run(["git", "-C", "dsperate_src", "checkout", "--", "src/core/gpu/gpu.cpp"], check=True)
+          namespace {
+          struct LeapPollTracker {
+            ds::Cpu cpu = ds::Cpu::ARM9;
+            ds::u32 addr0 = 0, val0 = 0;
+            ds::u32 addr1 = 0, val1 = 0;
+            ds::u32 streak = 0;
+            ds::s32 last_budget = 0;
+          } g_leap_poll;
+
+          static inline bool leap_w16(ds::u32 w) { return w == 16u || w == 2u; }
+          static inline bool leap_w32(ds::u32 w) { return w == 32u || w == 4u; }
+
+          static inline bool leap_is_pure_poll_io(ds::u32 addr, ds::u32 width) {
+            return (addr == 0x04000004u && (leap_w16(width) || leap_w32(width))) ||
+                   (addr == 0x04000006u && leap_w16(width)) ||
+                   (addr == 0x04000180u && leap_w16(width)) ||
+                   (addr == 0x04000184u && leap_w16(width));
+          }
+          static inline bool leap_is_benign_io_read(ds::u32 addr) {
+            return addr == 0x04000130u || addr == 0x04000132u || addr == 0x04000136u ||
+                   addr == 0x04000208u || addr == 0x04000210u || addr == 0x04000214u ||
+                   addr == 0x04000300u || (addr >= 0x04000100u && addr < 0x04000110u) ||
+                   (addr >= 0x04000280u && addr < 0x040002C0u);
+          }
+          static inline bool leap_is_benign_io_write(ds::u32 addr) {
+            return addr == 0x04000208u;
+          }
+          } // namespace
+
+          extern "C" LEAP_HIDDEN void leap_mmio_poll_reset() {
+            g_leap_poll.streak = 0;
+          }
+
+          extern "C" LEAP_HIDDEN void leap_mmio_poll_observe(ds::NDS& nds, ds::Cpu cpu, ds::u32 addr, ds::u32 val) {
+            if (!g_leap_mmio_poll_skip || nds.dsi || nds.frame_count <= 180u || nds.sched.in_dma() || !nds.sched.idle_skip_enabled()) return;
+            ds::CpuContext& c = nds.cpu(cpu);
+            if (nds.sched.running() != &c || c.hot.cycle_budget <= 24 || c.hot.irq_pending) return;
+
+            if (g_leap_poll.streak == 0 || cpu != g_leap_poll.cpu || c.hot.cycle_budget > g_leap_poll.last_budget) {
+              g_leap_poll = {cpu, addr, val, 0u, 0u, 1u, c.hot.cycle_budget};
+              return;
+            }
+            g_leap_poll.last_budget = c.hot.cycle_budget;
+
+            if (addr == g_leap_poll.addr0) {
+              if (val != g_leap_poll.val0) {
+                g_leap_poll = {cpu, addr, val, 0u, 0u, 1u, c.hot.cycle_budget};
+                return;
+              }
+            } else if (g_leap_poll.addr1 == 0u) {
+              g_leap_poll.addr1 = addr;
+              g_leap_poll.val1  = val;
+            } else if (addr == g_leap_poll.addr1) {
+              if (val != g_leap_poll.val1) {
+                g_leap_poll = {cpu, addr, val, 0u, 0u, 1u, c.hot.cycle_budget};
+                return;
+              }
+            } else {
+              g_leap_poll = {cpu, addr, val, 0u, 0u, 1u, c.hot.cycle_budget};
+              return;
+            }
+
+            const ds::u32 thresh = (g_leap_poll.addr1 != 0u) ? 5u : 3u;
+            if (++g_leap_poll.streak >= thresh) {
+              c.hot.cycle_budget = 0;
+              g_leap_poll.streak = 0;
+              ++g_leap_mmio_poll_hits;
+            }
+          }
+          '''
+          m_ior = re.search(r"\bu32\s+Io::read\s*\(\s*Cpu\s+(\w+)\s*,\s*u32\s+(\w+)\s*,\s*u32\s+(\w+)\s*\)\s*\{", iot)
+          assert m_ior, "Io::read not matched in io.cpp"
+          ca, aa, wa = m_ior.group(1), m_ior.group(2), m_ior.group(3)
+          io_read_wrap = f"""u32 Io::read(Cpu {ca}, u32 {aa}, u32 {wa}) {{
+            const u32 _v = read_inner({ca}, {aa}, {wa});
+            if (leap_is_pure_poll_io({aa}, {wa})) {{
+              leap_mmio_poll_observe(nds_, {ca}, {aa}, _v);
+            }} else if (g_leap_mmio_poll_skip && !nds_.dsi && nds_.frame_count > 180u && {ca} == Cpu::ARM9 &&
+                       ({aa} == 0x04000280u || {aa} == 0x040002B0u) && (_v & 0x8000u)) {{
+              const ds::EventId _ev = ({aa} == 0x04000280u) ? ds::EventId::Div : ds::EventId::Sqrt;
+              if (nds_.sched.armed(_ev) && nds_.sched.running() == nds_.arm9.get() && nds_.arm9->hot.cycle_budget > 8) {{
+                nds_.arm9->hot.cycle_budget = 0;
+                ++g_leap_mmio_poll_hits;
+              }}
+            }} else if (!leap_is_benign_io_read({aa})) {{
+              leap_mmio_poll_reset();
+            }}
+            return _v;
+          }}
+          u32 Io::read_inner(Cpu {ca}, u32 {aa}, u32 {wa}) {{"""
+          iot = poll_impl + "\n" + iot[:m_ior.start()] + io_read_wrap + iot[m_ior.end():]
+
+          m_iow = re.search(r"\bvoid\s+Io::write\s*\(\s*Cpu\s+\w+\s*,\s*u32\s+(\w+)\s*,\s*u32\s+\w+\s*,\s*u32\s+\w+\s*\)\s*\{", iot)
+          assert m_iow, "Io::write not matched in io.cpp"
+          iot = iot[:m_iow.end()] + f"\n  if (!leap_is_benign_io_write({m_iow.group(1)})) leap_mmio_poll_reset();\n" + iot[m_iow.end():]
+
+          m_cwd = re.search(r"\bu32\s+Io::cart_word_delay\s*\(\s*\)\s*const\s*\{", iot)
+          assert m_cwd, "Io::cart_word_delay not matched in io.cpp"
+          iot = iot[:m_cwd.end()] + "\n  if (g_leap_fast_cart && !nds_.dsi && nds_.frame_count > 180u) return 2u;\n" + iot[m_cwd.end():]
+          open(iop, "w", encoding="utf-8").write(iot)
+          log_fix("[V7-VerifyIo] Applied clean 2-reg poll-skip + EventId::Div/Sqrt skip + 2-cycle cart_word_delay")
+
+          # 3. Parenthesis-balanced VBlank HBlank coalescing in gpu.cpp (preserves line 215 skip_next_ latch & active HBlank DMA)
           gpuc_path = "dsperate_src/src/core/gpu/gpu.cpp"
           gpuc_txt = (
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_cull_hidden_3d;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_coalesce_hblank;\n'
-              'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_hb_poll_guard;\n'
           ) + open(gpuc_path, "r", encoding="utf-8").read()
 
           def span_block(txt, open_brace_end):
@@ -951,35 +1053,32 @@ jobs:
                       gpuc_txt = gpuc_txt[:m_se.end()] + bn + gpuc_txt[e_se:]
                       break
 
-          dmah_txt = open("dsperate_src/src/core/dma/dma.h", "r", encoding="utf-8").read()
-          dma_chk = " && !nds_.dma.leap_has_hblank_dma()" if "leap_has_hblank_dma" in dmah_txt else ""
-
           m_oss = re.search(r"\bvoid\s+Gpu::on_scanline_start\s*\(\s*\)\s*\{", gpuc_txt)
           m_ohb = re.search(r"\bvoid\s+Gpu::on_hblank\s*\(\s*\)\s*\{", gpuc_txt)
           if m_oss and m_ohb:
               oss_b, oss_e = span_block(gpuc_txt, m_oss.end())
               ohb_b, _     = span_block(gpuc_txt, m_ohb.end())
               hb_call  = find_sched_call(oss_b, "EventId::HBlank")
-              vbs_oss  = find_sched_call(oss_b, "EventId::VBlank_Scanline")
               vbs_ohb  = find_sched_call(ohb_b, "EventId::VBlank_Scanline")
+              ohb_lines = sorted(set(int(x) for x in re.findall(r"\bline_\s*(?:==|!=|<=|>=|<|>)\s*(\d+)", ohb_b) if 193 <= int(x) <= 260))
+              excl_checks = "".join(f" && line_ != {ln}u" for ln in sorted(set([214, 215] + ohb_lines)))
               coal_c = (
-                  f"(g_leap_coalesce_hblank && nds_.frame_count > 180u && ((nds_.io.dispstat[0] | nds_.io.dispstat[1]) & 0x10u) == 0u && "
-                  f"((line_ >= 192u && line_ < 262u) || (g_leap_hb_poll_guard == 0u && skip_frame_ && !lazy_enabled_ && !capture_on_ && !run_fifo_ && line_ < 191u{dma_chk})))"
+                  f"(g_leap_coalesce_hblank && nds_.frame_count > 180u && "
+                  f"((nds_.io.dispstat[0] | nds_.io.dispstat[1]) & 0x10u) == 0u && "
+                  f"line_ >= 193u && line_ <= 260u{excl_checks})"
               )
-              if hb_call and vbs_oss:
-                  s0, s1, _ = hb_call
-                  orig_stmt = oss_b[s0:s1]
-                  rep = f"if ({coal_c}) {{ if (line_ < 192u) {{ step_engine(0, line_); step_engine(1, line_); }} hblank_done_ = true; }} else {orig_stmt}"
-                  gpuc_txt = gpuc_txt[:m_oss.end()] + oss_b[:s0] + rep + oss_b[s1:] + gpuc_txt[oss_e:]
-                  log_fix("[V7-VerifyHBlank] Balanced HBlank coalesce applied (parallel mode)")
-              elif hb_call and vbs_ohb:
+              if hb_call and vbs_ohb:
                   s0, s1, hb_args = hb_call
                   _, _, vbs_args  = vbs_ohb
                   orig_stmt = oss_b[s0:s1]
                   vb_cb = ", ".join(vbs_args[2:])
-                  rep = f"if ({coal_c}) {{ if (line_ < 192u) {{ step_engine(0, line_); step_engine(1, line_); }} hblank_done_ = true; nds_.sched.schedule(EventId::VBlank_Scanline, ({hb_args[1]}) - HBLANK_START + 4260u, {vb_cb}); }} else {orig_stmt}"
+                  rep = (
+                      f"if ({coal_c}) {{ hblank_done_ = true; "
+                      f"nds_.sched.schedule(EventId::VBlank_Scanline, ({hb_args[1]}) - HBLANK_START + 4260u, {vb_cb}); }} "
+                      f"else {orig_stmt}"
+                  )
                   gpuc_txt = gpuc_txt[:m_oss.end()] + oss_b[:s0] + rep + oss_b[s1:] + gpuc_txt[oss_e:]
-                  log_fix("[V7-VerifyHBlank] Balanced HBlank coalesce applied (ping-pong mode)")
+                  log_fix(f"[V7-VerifyHBlank] Safe VBlank HBlank coalesce applied (excluded lines: {sorted(set([214, 215] + ohb_lines))})")
           open(gpuc_path, "w", encoding="utf-8").write(gpuc_txt)
           audit.close()
           FIX_EOF
@@ -1023,7 +1122,6 @@ jobs:
           LEAP_HIDDEN bool     g_leap_r3d_aa_want      = false;
           LEAP_HIDDEN bool     g_leap_cull_hidden_3d   = true;
           LEAP_HIDDEN bool     g_leap_coalesce_hblank  = true;
-          LEAP_HIDDEN unsigned g_leap_hb_poll_guard    = 0;
           LEAP_HIDDEN bool     g_leap_skip_3d_geom     = true;
           LEAP_HIDDEN bool     g_leap_sync_3d_skip     = false;
           LEAP_HIDDEN unsigned g_leap_3d_cull_target   = 0;
@@ -1366,7 +1464,7 @@ jobs:
               {"dsperate_leap_auto_gov", "LeapsterGS Unified 2D/3D Auto-Governor; enabled|disabled"},
               {"dsperate_leap_skip_vcb", "LeapsterGS Elide Null Flip on Skips; enabled|disabled"},
               {"dsperate_leap_fast_cart", "LeapsterGS Fast Cart Stream (post-boot); enabled|disabled"},
-              {"dsperate_leap_hb_coal", "LeapsterGS Coalesce Inactive HBlanks; enabled|disabled"},
+              {"dsperate_leap_hb_coal", "LeapsterGS Coalesce VBlank HBlanks; enabled|disabled"},
               {"dsperate_leap_lazy_2d", "LeapsterGS Lazy-2D VRAM Traps; disabled|enabled"},
               {"dsperate_leap_mmio_skip", "LeapsterGS Subroutine MMIO Poll Skip; enabled|disabled"},
               {"dsperate_leap_timing", "LeapsterGS Manual CPU Timing; super_turbo|turbo|fast|exact"},
@@ -1678,7 +1776,6 @@ jobs:
             aud_primed = false; rs_pos = 0; rs_prev_l = rs_prev_r = 0;
             leap_3d_reset_state();
             leap_mmio_poll_reset();
-            g_leap_hb_poll_guard = 0;
             g_leap_3d_active_frame = 0; g_leap_gx_cull_count = 0; g_leap_mmio_poll_hits = 0;
             g_leap_clk9_mul = 8u; g_leap_clk9_recip = 65536u;
             std::memset(fb_out, 0, sizeof fb_out);
@@ -1735,7 +1832,6 @@ jobs:
             pace_debt_us = 0; consec_skips = 0;
             leap_3d_reset_state();
             leap_mmio_poll_reset();
-            g_leap_hb_poll_guard = 0;
             g_leap_clk9_mul = 8u; g_leap_clk9_recip = 65536u;
           }
 
@@ -1746,8 +1842,6 @@ jobs:
             if (env_cb && env_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &vars_updated) && vars_updated)
               refresh_live_options(false);
 
-            if (g_leap_hb_poll_guard > 0u) --g_leap_hb_poll_guard;
-
             unsigned target_clk9_mul = manual_clk9_mul;
             SkipMode eff_fs_mode     = manual_fs_mode;
             int      target_quantum  = manual_quantum;
@@ -1755,14 +1849,14 @@ jobs:
             if (auto_gov_on) {
               if (gov_in_3d) {
                 apply_arm9_timing_mode(Arm9Timing::Fast, false);
-                target_clk9_mul  = 3u;   // 37.5% ARM9 clock locks heavy 3D into fast 30Hz ticks
+                target_clk9_mul  = 3u;
                 target_quantum   = 4260;
                 g_leap_fast_cart = fast_cart_opt;
                 const bool top_3d_shown = (cfg_layout == LayoutMode::Stacked) || view_top_toggle;
                 eff_fs_mode = top_3d_shown ? SkipMode::Deadline4 : SkipMode::Deadline3;
               } else {
                 apply_arm9_timing_mode(Arm9Timing::SuperTurbo, false);
-                target_clk9_mul  = 12u;  // 150% ARM9 VBlank headroom eliminates 2D audio-stream lag frames
+                target_clk9_mul  = 12u;
                 target_quantum   = 4260;
                 g_leap_fast_cart = fast_cart_opt;
                 eff_fs_mode = (pace_debt_us > 38000) ? SkipMode::Deadline4
@@ -1924,7 +2018,6 @@ jobs:
               nds->gpu.set_frame_skip(false);
             }
 
-            // Swap-atomic 3D culling (1:3 scenes under d4, 1:2 under d3) + line-192 display-skip sync
             const bool active_3d_debt = (tot_frames > 30u) && g_leap_skip_3d_geom && (max_skips > 0u) && (pace_debt_us > 5500);
             if (active_3d_debt) {
               g_leap_3d_cull_target = (max_skips >= 4u) ? 3u : (max_skips >= 3u) ? 2u : 1u;
@@ -2080,7 +2173,6 @@ jobs:
               pace_debt_us = 0; consec_skips = 0;
               leap_3d_reset_state();
               leap_mmio_poll_reset();
-              g_leap_hb_poll_guard = 0;
               return true;
             }
             retro_reset();
