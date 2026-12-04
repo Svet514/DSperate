@@ -1335,60 +1335,49 @@ jobs:
 
           # 1. Upgrade dma.cpp: single-call 4MB contiguous Main RAM GXFIFO pass + 1-in-8 frame stopwatch gate
           dmac_path = "dsperate_src/src/core/dma/dma.cpp"
-          dmac_txt = open(dmac_path, "r", encoding="utf-8").read()
-          dmac_txt = 'extern "C" __attribute__((visibility("hidden"))) bool g_leap_prof_sample;\n' + dmac_txt
+          dmac_txt = 'extern "C" __attribute__((visibility("hidden"))) bool g_leap_prof_sample;\n' + open(dmac_path, "r", encoding="utf-8").read()
 
-          old_gx_loop = """                      u32 _rem_w = _units, _cs = _s;
-                      while (_rem_w > 0u) {
-                        const u32 _wc = std::min(_rem_w, (2048u - (_cs & 2047u)) >> 2);
-                        nds_.gpu3d.leap_bulk_fifo(reinterpret_cast<const u32*>(_ram_pt.read_ptr(_cs)), _wc);
-                        _cs += (_wc << 2);
-                        _rem_w -= _wc;
-                      }"""
-          new_gx_loop = """                      if (((_s & 0x003FFFFFu) + _bytes) <= 0x00400000u) {
-                        nds_.gpu3d.leap_bulk_fifo(reinterpret_cast<const u32*>(_ram_pt.read_ptr(_s)), _units);
-                      } else {
-                        u32 _rem_w = _units, _cs = _s;
-                        while (_rem_w > 0u) {
-                          const u32 _wc = std::min(_rem_w, (2048u - (_cs & 2047u)) >> 2);
-                          nds_.gpu3d.leap_bulk_fifo(reinterpret_cast<const u32*>(_ram_pt.read_ptr(_cs)), _wc);
-                          _cs += (_wc << 2);
-                          _rem_w -= _wc;
-                        }
-                      }"""
-          assert old_gx_loop in dmac_txt, "GXFIFO chunk loop not matched in dma.cpp"
-          dmac_txt = dmac_txt.replace(old_gx_loop, new_gx_loop, 1)
+          new_gx_loop = '''if (((_s & 0x003FFFFFu) + _bytes) <= 0x00400000u) {
+              nds_.gpu3d.leap_bulk_fifo(reinterpret_cast<const u32*>(_ram_pt.read_ptr(_s)), _units);
+            } else {
+              u32 _rem_w = _units, _cs = _s;
+              while (_rem_w > 0u) {
+                const u32 _wc = std::min(_rem_w, (2048u - (_cs & 2047u)) >> 2);
+                nds_.gpu3d.leap_bulk_fifo(reinterpret_cast<const u32*>(_ram_pt.read_ptr(_cs)), _wc);
+                _cs += (_wc << 2);
+                _rem_w -= _wc;
+              }
+            }'''
+          dmac_txt, n_gxl = re.subn(
+              r"u32\s+_rem_w\s*=\s*_units\s*,\s*_cs\s*=\s*_s\s*;\s*while\s*\(\s*_rem_w\s*>\s*0u\s*\)\s*\{\s*const\s+u32\s+_wc[^}]+\}",
+              new_gx_loop, dmac_txt, count=1
+          )
+          assert n_gxl == 1, "GXFIFO chunk loop not matched in dma.cpp"
 
-          old_dtmr = "struct _LeapDmaRunTimer { u64 t0 = leap_dma_now_us(); ~_LeapDmaRunTimer() { g_leap_diag_dma_us += (leap_dma_now_us() - t0); } } _ldrt;"
-          new_dtmr = "struct _LeapDmaRunTimer { u64 t0 = __builtin_expect(g_leap_prof_sample, 0) ? leap_dma_now_us() : 0; ~_LeapDmaRunTimer() { if (__builtin_expect(t0 != 0, 0)) g_leap_diag_dma_us += (leap_dma_now_us() - t0); } } _ldrt;"
-          assert old_dtmr in dmac_txt, "_LeapDmaRunTimer not matched in dma.cpp"
-          dmac_txt = dmac_txt.replace(old_dtmr, new_dtmr, 1)
+          dmac_txt, n_dtmr = re.subn(
+              r"struct\s+_LeapDmaRunTimer\s*\{.*?\}\s*_ldrt\s*;",
+              "struct _LeapDmaRunTimer { u64 t0 = __builtin_expect(g_leap_prof_sample, 0) ? leap_dma_now_us() : 0; ~_LeapDmaRunTimer() { if (__builtin_expect(t0 != 0, 0)) g_leap_diag_dma_us += (leap_dma_now_us() - t0); } } _ldrt;",
+              dmac_txt, count=1, flags=re.S
+          )
+          assert n_dtmr == 1, "_LeapDmaRunTimer not matched in dma.cpp"
           open(dmac_path, "w", encoding="utf-8").write(dmac_txt)
 
           # 2. Upgrade gpu3d.cpp: 1-in-8 frame stopwatch gate + O(packets) culled-scene pure-geometry skipper in leap_bulk_fifo
           g3dh_txt = open("dsperate_src/src/core/gpu/gpu3d.h", "r", encoding="utf-8").read()
           g3dc_path = "dsperate_src/src/core/gpu/gpu3d.cpp"
-          g3dc_txt = open(g3dc_path, "r", encoding="utf-8").read()
-
           g3dc_txt = (
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_prof_sample;\n'
               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_gx_pkt_skip;\n'
-          ) + g3dc_txt
+          ) + open(g3dc_path, "r", encoding="utf-8").read()
 
-          old_gxtmr = """          struct LeapGxTimer {
-            ds::u64 t0 = 0;
-            LeapGxTimer() { if (g_gx_tmr_depth++ == 0u) t0 = leap_gx_now_us(); }
-            ~LeapGxTimer() { if (--g_gx_tmr_depth == 0u) g_leap_diag_gx_us += (leap_gx_now_us() - t0); }
-          };"""
-          new_gxtmr = """          struct LeapGxTimer {
+          new_gxtmr = '''struct LeapGxTimer {
             ds::u64 t0 = 0;
             LeapGxTimer() { if (g_gx_tmr_depth++ == 0u && __builtin_expect(g_leap_prof_sample, 0)) t0 = leap_gx_now_us(); }
             ~LeapGxTimer() { if (--g_gx_tmr_depth == 0u && __builtin_expect(t0 != 0, 0)) g_leap_diag_gx_us += (leap_gx_now_us() - t0); }
-          };"""
-          assert old_gxtmr in g3dc_txt, "LeapGxTimer not matched in gpu3d.cpp"
-          g3dc_txt = g3dc_txt.replace(old_gxtmr, new_gxtmr, 1)
+          };'''
+          g3dc_txt, n_gxt = re.subn(r"struct\s+LeapGxTimer\s*\{.*?\}\s*;", new_gxtmr, g3dc_txt, count=1, flags=re.S)
+          assert n_gxt == 1, "LeapGxTimer not matched in gpu3d.cpp"
 
-          # Detect exact unpacker idle condition from Gpu3D's 0x04000400 FIFO helper in gpu3d.cpp
           m_wcall = re.search(r"0x04000400[^{};]*\b(\w+)\s*\(\s*\w+\s*\)\s*;", g3dc_txt)
           unpack_idle_expr = None
           if m_wcall:
@@ -1397,22 +1386,14 @@ jobs:
               if m_ffn:
                   fbody, _ = span_block(g3dc_txt, m_ffn.end())
                   audit.write(f"[Audit-Gpu3D-{fifo_fn}]\n" + "\n".join(fbody.splitlines()[:25]) + "\n")
-                  # Look for the first member field tested against 0 (e.g. `if (pack_rem_ == 0)` or `if (!pack_rem_)` or `if (pack_rem_)`)
                   for m_if in re.finditer(r"\bif\s*\(\s*(!?\s*[a-zA-Z_]\w*_)\s*(?:==\s*0u?|!=\s*0u?|>=\s*1u?|>\s*0u?)?\s*\)", fbody):
                       cand = m_if.group(1).lstrip("!").strip()
                       if cand not in ("cmd_n_", "param_n_", "enabled_") and re.search(rf"\b{re.escape(cand)}\b", g3dh_txt):
                           unpack_idle_expr = f"({cand} == 0u)"
                           break
 
-          old_bf = """          void Gpu3D::leap_bulk_fifo(const u32* words, u32 n) {
-            LeapGxTimer _lgx_bf;
-            g_leap_3d_active_frame = 1u;
-            for (u32 i = 0u; i < n; ++i) write(0x04000400u, 32u, words[i]);
-          }"""
-          assert old_bf in g3dc_txt, "Gpu3D::leap_bulk_fifo not matched in gpu3d.cpp"
-
           if unpack_idle_expr:
-              new_bf = f"""          void Gpu3D::leap_bulk_fifo(const u32* words, u32 n) {{
+              new_bf = f'''void Gpu3D::leap_bulk_fifo(const u32* words, u32 n) {{
             LeapGxTimer _lgx_bf;
             g_leap_3d_active_frame = 1u;
             static constexpr u8 kPrm[128] = {{
@@ -1449,14 +1430,16 @@ jobs:
               }}
               write(0x04000400u, 32u, words[i++]);
             }}
-          }}"""
-          else:
-              new_bf = old_bf
+          }}'''
+              g3dc_txt, n_bf = re.subn(
+                  r"void\s+Gpu3D::leap_bulk_fifo\s*\(\s*const\s+u32\*\s+words\s*,\s*u32\s+n\s*\)\s*\{\s*LeapGxTimer\s+_lgx_bf\s*;\s*g_leap_3d_active_frame\s*=\s*1u\s*;\s*for\s*\([^)]*\)\s*write\s*\(\s*0x04000400u\s*,\s*32u\s*,\s*words\[i\]\s*\)\s*;\s*\}",
+                  new_bf, g3dc_txt, count=1
+              )
+              assert n_bf == 1, "Gpu3D::leap_bulk_fifo not matched in gpu3d.cpp"
 
-          g3dc_txt = g3dc_txt.replace(old_bf, new_bf, 1)
           open(g3dc_path, "w", encoding="utf-8").write(g3dc_txt)
 
-          # 3. Add 1-in-8 frame 2D scanline stopwatch (`g_leap_diag_2d_us`) in gpu.cpp
+          # 3. Add 1-in-8 frame 2D scanline stopwatch (g_leap_diag_2d_us) in gpu.cpp
           gpuc_path = "dsperate_src/src/core/gpu/gpu.cpp"
           gpuc_txt = (
               '#include <ctime>\n'
