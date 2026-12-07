@@ -1010,7 +1010,7 @@ jobs:
           gpuh_txt = 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_dual_3d_guard;\n' + gpuh_txt
           gpuh_txt, n_gvis = re.subn(
               r"(bool\s+will_skip_frame\(\)\s*const\s*\{\s*return\s+skip_frame_;\s*\})",
-              r"\1\n  bool leap_can_cull_engine_a(u16 powcnt1) const {\n    if (g_leap_dual_3d_guard != 0u || display_phase_period_ > 1) return false;\n    const int scr_a = (powcnt1 & 0x8000u) ? 0 : 1;\n    return !screen_visible_[scr_a] && !capture_on_ && !capture_render_ && !run_fifo_ && !capture_recent_;\n  }",
+              r"\1\n  bool leap_can_cull_engine_a(u16 powcnt1) const {\n    if (g_leap_dual_3d_guard != 0u || static_cast<int>(display_phase_period()) > 1) return false;\n    const int scr_a = (powcnt1 & 0x8000u) ? 0 : 1;\n    return !screen_visible_[scr_a] && !capture_on_ && !capture_render_ && !run_fifo_ && !capture_recent_;\n  }",
               gpuh_txt, count=1
           )
           assert n_gpuh == 1 and n_gvis == 1
@@ -1053,7 +1053,7 @@ jobs:
           m_se = re.search(r"\bvoid\s+Gpu::step_engine\s*\(\s*int\s+e\s*,\s*u32\s+line\s*\)\s*\{", gpuc_txt)
           if m_se:
               b_se, e_se = span_block(gpuc_txt, m_se.end())
-              cull_expr = r"(e == 1 || (g_leap_cull_hidden_3d && g_leap_dual_3d_guard == 0u && display_phase_period_ <= 1 && !capture_on_ && !capture_render_ && !run_fifo_ && !capture_recent_))"
+              cull_expr = r"(e == 1 || (g_leap_cull_hidden_3d && g_leap_dual_3d_guard == 0u && static_cast<int>(display_phase_period()) <= 1 && !capture_on_ && !capture_render_ && !run_fifo_ && !capture_recent_))"
               for pat in [
                   r"\be\s*==\s*1\s*&&\s*!screen_visible_\[\s*([^\]]+)\s*\]",
                   r"!screen_visible_\[\s*([^\]]+)\s*\]\s*&&\s*e\s*==\s*1\b",
@@ -2913,7 +2913,7 @@ jobs:
                           : (eff_fs_mode == SkipMode::Deadline3) ? 3u
                           : (eff_fs_mode == SkipMode::Deadline4) ? 4u : 5u;
                 if (dual_3d_active) {
-                  const int period = std::max(2, nds->gpu.display_phase_period());
+                  const int period = std::max<int>(2, static_cast<int>(nds->gpu.display_phase_period()));
                   const uint32_t max_blocks = (max_skips >= 3u) ? 2u : 1u;
                   if (dual_fs_rem <= 0) {
                     if (pace_debt_us > 5500 && dual_consec_blocks < max_blocks) {
