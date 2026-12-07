@@ -499,13 +499,13 @@ jobs:
                   "if (!nds_.dsi && (_raddr == 0x040001A4u || _raddr == 0x040001A6u) && "
                   "(cart.romctrl & 0x80800000u) == 0x80000000u && !cart.event_armed && cart.transfer_pos < cart.transfer_len) {{ "
                   "const u64 _now = nds_.sched.now(); "
-                  "if (_now < cart.next_word_at) {{ "
+                  "if (_now < cart.next_word_at && (cart.next_word_at - _now) <= 65536u) {{ "
                   "CpuContext& _cc = nds_.cpu(_rca); "
                   "if (nds_.sched.running() == &_cc) {{ "
                   "const u64 _dt = cart.next_word_at - _now; "
                   "const s32 _dcyc = (_rca == Cpu::ARM9) "
                   "? std::max<s32>(1, static_cast<s32>(((_dt * g_leap_clk9_mul) + 31u) >> 5)) "
-                  ": std::max<s32>(1, static_cast<s32>(_dt >> g_leap_shift7)); "
+                  ": std::max<s32>(1, static_cast<s32>((_dt + ((1ULL << g_leap_shift7) - 1ULL)) >> g_leap_shift7)); "
                   "if (_cc.hot.cycle_budget > _dcyc + 2) _cc.hot.cycle_budget -= _dcyc; "
                   "}} }} }}\n            "
               )
@@ -1025,8 +1025,10 @@ jobs:
           gpuh_path = "dsperate_src/src/core/gpu/gpu.h"
           gpuh_txt = open(gpuh_path, "r", encoding="utf-8").read()
           gpuh_txt, n_gpuh = re.subn(r"SCALED_ROW_MAX\s*=\s*4096", "SCALED_ROW_MAX = 512", gpuh_txt)
-          gpuh_txt = 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_dual_3d_guard;\n'
-          'extern "C" __attribute__((visibility("hidden"))) bool g_leap_gov_in_3d;\n' + gpuh_txt
+          gpuh_txt = (
+              'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_dual_3d_guard;\n'
+              'extern "C" __attribute__((visibility("hidden"))) bool g_leap_gov_in_3d;\n'
+          ) + gpuh_txt
           gpuh_txt, n_gvis = re.subn(
               r"(bool\s+will_skip_frame\(\)\s*const\s*\{\s*return\s+skip_frame_;\s*\})",
               r"\1\n  bool leap_can_cull_engine_a(u16 powcnt1) const {\n    if (!g_leap_gov_in_3d || g_leap_dual_3d_guard != 0u || static_cast<int>(display_phase_period()) > 1) return false;\n    const int scr_a = (powcnt1 & 0x8000u) ? 0 : 1;\n    return !screen_visible_[scr_a] && !capture_on_ && !capture_render_ && !run_fifo_ && !capture_recent_;\n  }",
@@ -1285,7 +1287,7 @@ jobs:
               Gpu3D* self;
               ~LeapFinaliseGuard() {
                 g_leap_3d_active_frame = 1u;
-                const bool dual_3d = (g_leap_dual_3d_guard != 0u) || (self->static_cast<int>(nds_.gpu.display_phase_period()) > 1);
+                const bool dual_3d = (g_leap_dual_3d_guard != 0u) || (static_cast<int>(self->nds_.gpu.display_phase_period()) > 1);
                 if (dual_3d) {
                   g_leap_last_swap_culled = false;
                   g_drop_cur_scene = false;
@@ -1319,7 +1321,7 @@ jobs:
                 if (cur_sw < g_prev_vb_swaps) { leap_3d_reset_state(); g_prev_vb_swaps = cur_sw; return; }
                 const bool swapped_now = (cur_sw > g_prev_vb_swaps);
                 g_prev_vb_swaps = cur_sw;
-                if (g_leap_dual_3d_guard != 0u || self->static_cast<int>(nds_.gpu.display_phase_period()) > 1) {
+                if (g_leap_dual_3d_guard != 0u || static_cast<int>(self->nds_.gpu.display_phase_period()) > 1) {
                   g_drop_cur_scene = false; g_cull_rem = 0u; g_leap_last_swap_culled = false; g_sync_skips = 0u;
                   return;
                 }
@@ -1796,7 +1798,7 @@ jobs:
           assert m_cr
           cri, crc = m_cr.group(1), m_cr.group(2)
           cr_b, cr_e = span_block(sc_txt, m_cr.end())
-          cr_b = f"\n  const bool _was_probe = (!{crc}.halted && cut_held_[{cri}] > 0);\n  if (_was_probe) ++g_leap_diag_cut_p;" + cr_b
+          cr_b = f"\n  const bool _was_probe = (!{crc}.halted && cut_held_[{cri}] > 0);\n  if (_was_probe) ++g_leap_diag_cut_p;\n" + cr_b
           cr_b, n_rt = re.subn(r"\breturn\s+true\s*;", "{ if (_was_probe) ++g_leap_diag_cut_h; return true; }", cr_b)
           cr_b, _    = re.subn(r"\breturn\s+false\s*;", f"{{ if (_was_probe && !{crc}.hot.irq_pending) cut_note({cri}, {crc}); return false; }}", cr_b)
           assert n_rt >= 1
@@ -3296,7 +3298,7 @@ jobs:
             if (nds->load_state(r, err)) {
               nds->gpu.set_lazy(lazy_2d_on);
               apply_sched_idle_settings();
-              pace_debt_us = 0; consec_skips = 0; ola_wr = ola_fill = 0u; dual_fs_rem = 0; dual_fs_skip = false; dual_consec_blocks = 0; gov_u9_boost = 0u;
+              pace_debt_us = 0; consec_skips = 0; ola_wr = ola_fill = 0u; dual_fs_rem = 0; dual_fs_skip = false; dual_consec_blocks = 0; gov_u9_boost = dual_single_streak = 0u; g_leap_gov_in_3d = false;
               leap_3d_reset_state();
               leap_sched_reset_diag();
               clear_diag_counters();
