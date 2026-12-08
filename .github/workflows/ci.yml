@@ -99,7 +99,7 @@ jobs:
                           existing_tus = [tu for tu in fast_tus if os.path.exists(os.path.join("dsperate_src/src/core", tu))]
                           txt += "\ntarget_link_libraries(dsperate_core PUBLIC pthread dl m)\n"
                           if existing_tus:
-                              vfp_flags = "-O3;-funroll-loops;-fno-signed-zeros;-fno-trapping-math;-fassociative-math;-freciprocal-math"
+                              vfp_flags = "-O3;-funroll-loops"
                               txt += f'set_source_files_properties({" ".join(existing_tus)} PROPERTIES COMPILE_OPTIONS "{vfp_flags}")\n'
                               log_patch(f"[V25-FastMath] Enabled TU-wide Cortex-A9 VFP fast-math + loop-unrolling on {len(existing_tus)} GPU/SPU TUs")
                       if txt != orig:
@@ -233,7 +233,10 @@ jobs:
               '#include <cstdint>\n'
               '#include <cstring>\n'
               '#include <sys/mman.h>\n'
+              '#ifndef LEAP_SMC_LINE_SLOT_DEFINED\n'
+              '#define LEAP_SMC_LINE_SLOT_DEFINED\n'
               'struct LeapSmcLineSlot { uintptr_t tag; unsigned gen; };\n'
+              '#endif\n'
               'extern "C" __attribute__((visibility("hidden"))) LeapSmcLineSlot g_leap_smc_lines[4096];\n'
               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_smc_gen;\n'
               'extern "C" __attribute__((visibility("hidden"))) void leap_smc_bump_gen();\n'
@@ -416,7 +419,10 @@ jobs:
           #include <sys/types.h>
           #include <sys/mman.h>
           #include <algorithm>
+          #ifndef LEAP_SMC_LINE_SLOT_DEFINED
+          #define LEAP_SMC_LINE_SLOT_DEFINED
           struct LeapSmcLineSlot { uintptr_t tag; unsigned gen; };
+          #endif
           extern "C" {
           __attribute__((visibility("hidden"))) LeapSmcLineSlot g_leap_smc_lines[4096] = {};
           __attribute__((visibility("hidden"))) unsigned g_leap_smc_gen = 1u;
@@ -1602,7 +1608,9 @@ jobs:
           g3d_decls = '''#include "core/nds.h"
           #include <ctime>
           #include <algorithm>
+          #ifndef LEAP_HIDDEN
           #define LEAP_HIDDEN __attribute__((visibility("hidden")))
+          #endif
           extern "C" LEAP_HIDDEN bool g_leap_cull_hidden_3d;
           extern "C" LEAP_HIDDEN bool g_leap_skip_3d_geom;
           extern "C" LEAP_HIDDEN bool g_leap_sync_3d_skip;
@@ -1975,7 +1983,7 @@ jobs:
           r3d_raw = open(r3d_path, "r", encoding="utf-8").read()
           r3d_txt = (
               '#include "core/nds.h"\n#include <ctime>\n'
-              '#define LEAP_HIDDEN __attribute__((visibility("hidden")))\n'
+              '#ifndef LEAP_HIDDEN\n#define LEAP_HIDDEN __attribute__((visibility("hidden")))\n#endif\n'
               'extern "C" LEAP_HIDDEN bool g_leap_cull_hidden_3d;\n'
               'extern "C" LEAP_HIDDEN bool g_leap_last_swap_culled;\n'
               'extern "C" LEAP_HIDDEN bool g_leap_prof_sample;\n'
@@ -2237,7 +2245,9 @@ jobs:
           #include <string>
           #include <vector>
 
+          #ifndef LEAP_HIDDEN
           #define LEAP_HIDDEN __attribute__((visibility("hidden")))
+          #endif
 
           extern "C" {
           LEAP_HIDDEN bool             g_leap_cull_hidden_3d     = true;
