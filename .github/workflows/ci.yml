@@ -723,7 +723,6 @@ jobs:
               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_pow_swap_cnt;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_ever_pow_swap;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_pxi_coalesce;\n'
-              'extern "C" __attribute__((visibility("hidden"))) bool g_leap_ever_pow_swap;\n'
               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_hb_dma_mask;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_cart_burst;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_in_dma_start;\n'
@@ -1518,13 +1517,13 @@ jobs:
           assert m_vb
           vb_guard = """
             LeapGxTimer _lgx_vb;
-            const bool _was_swapped_at_vb_entry = swapped_ || (cmd_n_ > 0u);
             struct LeapGxVblankGuard {
               Gpu3D* self;
+              bool was_swapped_entry;
               ~LeapGxVblankGuard() {
                 const ds::u64 cur_sw = self->swap_count();
                 if (cur_sw < g_prev_vb_swaps) { leap_3d_reset_state(); g_prev_vb_swaps = cur_sw; return; }
-                const bool swapped_now = (cur_sw > g_prev_vb_swaps) || _was_swapped_at_vb_entry;
+                const bool swapped_now = (cur_sw > g_prev_vb_swaps) || was_swapped_entry;
                 g_prev_vb_swaps = cur_sw;
                 g_vblank_missed_swap = !swapped_now;
                 if (g_leap_ever_pow_swap || g_leap_dual_3d_guard != 0u || static_cast<int>(self->nds_.gpu.display_phase_period()) > 1) {
@@ -1549,7 +1548,7 @@ jobs:
                   else { self->nds_.gpu.set_frame_skip(false); g_sync_skips = 0u; }
                 }
               }
-            } _leap_gx_vb_guard{this};
+            } _leap_gx_vb_guard{this, swapped_ || (cmd_n_ > 0u)};
           """
           g3d_txt = g3d_txt[:m_vb.end()] + vb_guard + g3d_txt[m_vb.end():]
 
@@ -1659,6 +1658,7 @@ jobs:
               'extern "C" LEAP_HIDDEN bool g_leap_last_swap_culled;\n'
               'extern "C" LEAP_HIDDEN bool g_leap_prof_sample;\n'
               'extern "C" LEAP_HIDDEN unsigned g_leap_dual_3d_guard;\n'
+              'extern "C" LEAP_HIDDEN bool g_leap_ever_pow_swap;\n'
               'extern "C" LEAP_HIDDEN unsigned long long g_leap_diag_r3d_us;\n'
               'namespace {\n'
               'unsigned g_r3d_tmr_depth = 0u;\n'
@@ -1675,7 +1675,6 @@ jobs:
           if m_sb:
               r3d_txt = r3d_txt[:m_sb.end()] + "\n  LeapR3dTimer _lr3t_sb;\n" + r3d_txt[m_sb.end():]
 
-          r3d_txt = 'extern "C" LEAP_HIDDEN bool g_leap_ever_pow_swap;\n' + r3d_txt
           r3d_txt, n_c15 = re.subn(
               r"inline\s+u32\s+c15_to_18\(u16\s+c,\s*u32\s+shift\)\s*\{\s*u32\s+v\s*=\s*\(shift\s*==\s*0\s*\?\s*\(c\s*<<\s*1\)\s*:\s*\(c\s*>>\s*shift\)\)\s*&\s*0x3E;\s*if\s*\(v\)\s*\+\+v;\s*return\s+v;\s*\}",
               "inline u32 c15_to_18(u16 c, u32 shift) { const u32 v = (shift == 0 ? (u32(c) << 1) : (u32(c) >> shift)) & 0x3Eu; return v | ((v + 0x3Fu) >> 6); }",
@@ -1722,6 +1721,7 @@ jobs:
               'extern "C" __attribute__((visibility("hidden"))) int g_leap_probe9;\n'
               'extern "C" __attribute__((visibility("hidden"))) int g_leap_slice_quantum;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_pxi_coalesce;\n'
+              'extern "C" __attribute__((visibility("hidden"))) bool g_leap_ever_pow_swap;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_inline_dma;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_in_dma_start;\n'
               'extern "C" __attribute__((visibility("hidden"))) ds::CpuContext* g_leap_pending_inline_dma;\n'
