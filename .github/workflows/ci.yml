@@ -2261,7 +2261,7 @@ jobs:
           LEAP_HIDDEN unsigned long long g_leap_diag_2d_us       = 0;
 
           LEAP_HIDDEN void leap_3d_reset_state();
-          LEAP_HIDDEN void leap_sched_reset_diag(); leap_smc_bump_gen();
+          LEAP_HIDDEN void leap_sched_reset_diag();
           LEAP_HIDDEN void leap_smc_bump_gen();
           }
 
