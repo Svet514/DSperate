@@ -1805,28 +1805,28 @@ jobs:
                   kr_txt,
                   r"inline\s+Pixel\s+blend\s*\(\s*Pixel\s+a\s*,\s*Pixel\s+b\s*,\s*u32\s+eva\s*,\s*u32\s+evb\s*\)\s*\{",
                   """inline Pixel blend(Pixel a, Pixel b, u32 eva, u32 evb) {
-  u32 rb = (((a & 0x003F003Fu) * eva + (b & 0x003F003Fu) * evb + 0x00080008u) >> 4) & 0x007F007Fu;
-  u32 g  = (((a & 0x00003F00u) * eva + (b & 0x00003F00u) * evb + 0x00000800u) >> 4) & 0x00007F00u;
-  if (__builtin_expect(eva + evb > 16u, 0)) {
-    if ((rb & 0x7Fu) > 0x3Fu) rb = (rb & 0x007F0000u) | 0x3Fu;
-    if (rb > 0x003F007Fu) rb = (rb & 0x7Fu) | 0x003F0000u;
-    if (g > 0x3F00u) g = 0x3F00u;
-  }
-  return rb | g | 0xFF000000u;
-}"""
+            u32 rb = (((a & 0x003F003Fu) * eva + (b & 0x003F003Fu) * evb + 0x00080008u) >> 4) & 0x007F007Fu;
+            u32 g  = (((a & 0x00003F00u) * eva + (b & 0x00003F00u) * evb + 0x00000800u) >> 4) & 0x00007F00u;
+            if (__builtin_expect(eva + evb > 16u, 0)) {
+              if ((rb & 0x7Fu) > 0x3Fu) rb = (rb & 0x007F0000u) | 0x3Fu;
+              if (rb > 0x003F007Fu) rb = (rb & 0x7Fu) | 0x003F0000u;
+              if (g > 0x3F00u) g = 0x3F00u;
+            }
+            return rb | g | 0xFF000000u;
+          }"""
               )
 
               kr_txt = replace_fn_block(
                   kr_txt,
                   r"inline\s+Pixel\s+blend_3d\s*\(\s*Pixel\s+a\s*,\s*Pixel\s+b\s*\)\s*\{",
                   """inline Pixel blend_3d(Pixel a, Pixel b) {
-  const u32 eva = ((a >> 24) & 0x1Fu) + 1u;
-  if (eva == 32u) return a;
-  const u32 evb = 32u - eva;
-  const u32 rb = (((a & 0x003F003Fu) * eva + (b & 0x003F003Fu) * evb + 0x00100010u) >> 5) & 0x003F003Fu;
-  const u32 g  = (((a & 0x00003F00u) * eva + (b & 0x00003F00u) * evb + 0x00001000u) >> 5) & 0x00003F00u;
-  return rb | g | 0xFF000000u;
-}"""
+            const u32 eva = ((a >> 24) & 0x1Fu) + 1u;
+            if (eva == 32u) return a;
+            const u32 evb = 32u - eva;
+            const u32 rb = (((a & 0x003F003Fu) * eva + (b & 0x003F003Fu) * evb + 0x00100010u) >> 5) & 0x003F003Fu;
+            const u32 g  = (((a & 0x00003F00u) * eva + (b & 0x00003F00u) * evb + 0x00001000u) >> 5) & 0x00003F00u;
+            return rb | g | 0xFF000000u;
+          }"""
               )
 
               kr_txt = replace_fn_block(
@@ -1835,194 +1835,194 @@ jobs:
                   """void composite_line(u32 bldcnt, u32 eva, u32 evb, u32 evy, const Pixel* top, const Pixel* second,
                     const u8* top_id, const u8* top_kind, const u8* top_alpha, const u8* second_id,
                     const u8* win, Pixel* out) {
-  const u32 effect = (bldcnt >> 6) & 3u;
-  if (effect == 0u) {
-    if ((bldcnt & 0x3F00u) == 0u) {
-      for (u32 i = 0; i < 256; ++i) out[i] = (top[i] & 0x00FFFFFFu) | 0xFF000000u;
-      return;
-    }
-    for (u32 i = 0; i < 256; ++i) {
-      const u8 k = top_kind[i];
-      if (__builtin_expect(k == K_NORMAL, 1)) { out[i] = (top[i] & 0x00FFFFFFu) | 0xFF000000u; continue; }
-      out[i] = composite_pixel(bldcnt, eva, evb, evy, top[i], second[i], top_id[i], k, top_alpha[i], second_id[i], win[i]);
-    }
-    return;
-  }
-  for (u32 i = 0; i < 256; ++i)
-    out[i] = composite_pixel(bldcnt, eva, evb, evy, top[i], second[i], top_id[i], top_kind[i], top_alpha[i], second_id[i], win[i]);
-}"""
+            const u32 effect = (bldcnt >> 6) & 3u;
+            if (effect == 0u) {
+              if ((bldcnt & 0x3F00u) == 0u) {
+                for (u32 i = 0; i < 256; ++i) out[i] = (top[i] & 0x00FFFFFFu) | 0xFF000000u;
+                return;
+              }
+              for (u32 i = 0; i < 256; ++i) {
+                const u8 k = top_kind[i];
+                if (__builtin_expect(k == K_NORMAL, 1)) { out[i] = (top[i] & 0x00FFFFFFu) | 0xFF000000u; continue; }
+                out[i] = composite_pixel(bldcnt, eva, evb, evy, top[i], second[i], top_id[i], k, top_alpha[i], second_id[i], win[i]);
+              }
+              return;
+            }
+            for (u32 i = 0; i < 256; ++i)
+              out[i] = composite_pixel(bldcnt, eva, evb, evy, top[i], second[i], top_id[i], top_kind[i], top_alpha[i], second_id[i], win[i]);
+          }"""
               )
 
               kr_txt = replace_fn_block(
                   kr_txt,
                   r"void\s+output_line\s*\(\s*const\s+Pixel\*\s+src\s*,\s*u16\s+reg\s*,\s*u32\*\s+dst\s*\)\s*\{",
                   """void output_line(const Pixel* src, u16 reg, u32* dst) {
-  const u32 mode = reg >> 14;
-  u32 factor = reg & 0x1Fu;
-  if (factor > 16u) factor = 16u;
-  if ((mode != 1u && mode != 2u) || factor == 0u) {
-    for (u32 i = 0; i < 256; ++i) {
-      const u32 c = src[i];
-      const u32 v = ((c & 0x3Fu) << 18) | ((c & 0x3F00u) << 2) | ((c & 0x3F0000u) >> 14);
-      dst[i] = v | ((v & 0xC0C0C0u) >> 6) | 0xFF000000u;
-    }
-    return;
-  }
-  if (mode == 1u) {
-    for (u32 i = 0; i < 256; ++i) {
-      const u32 v0 = src[i];
-      u32 rb = v0 & 0x3F003Fu, g = v0 & 0x003F00u;
-      rb += ((((0x3F003Fu - rb) * factor) >> 4) & 0x3F003Fu);
-      g  += ((((0x003F00u - g) * factor) >> 4) & 0x003F00u);
-      const u32 c = rb | g;
-      const u32 v = ((c & 0x3Fu) << 18) | ((c & 0x3F00u) << 2) | ((c & 0x3F0000u) >> 14);
-      dst[i] = v | ((v & 0xC0C0C0u) >> 6) | 0xFF000000u;
-    }
-  } else {
-    for (u32 i = 0; i < 256; ++i) {
-      const u32 v0 = src[i];
-      u32 rb = v0 & 0x3F003Fu, g = v0 & 0x003F00u;
-      rb -= ((((rb * factor) + (0xFu * 0x010001u)) >> 4) & 0x3F003Fu);
-      g  -= ((((g * factor) + (0xFu * 0x000100u)) >> 4) & 0x003F00u);
-      const u32 c = rb | g;
-      const u32 v = ((c & 0x3Fu) << 18) | ((c & 0x3F00u) << 2) | ((c & 0x3F0000u) >> 14);
-      dst[i] = v | ((v & 0xC0C0C0u) >> 6) | 0xFF000000u;
-    }
-  }
-}"""
+            const u32 mode = reg >> 14;
+            u32 factor = reg & 0x1Fu;
+            if (factor > 16u) factor = 16u;
+            if ((mode != 1u && mode != 2u) || factor == 0u) {
+              for (u32 i = 0; i < 256; ++i) {
+                const u32 c = src[i];
+                const u32 v = ((c & 0x3Fu) << 18) | ((c & 0x3F00u) << 2) | ((c & 0x3F0000u) >> 14);
+                dst[i] = v | ((v & 0xC0C0C0u) >> 6) | 0xFF000000u;
+              }
+              return;
+            }
+            if (mode == 1u) {
+              for (u32 i = 0; i < 256; ++i) {
+                const u32 v0 = src[i];
+                u32 rb = v0 & 0x3F003Fu, g = v0 & 0x003F00u;
+                rb += ((((0x3F003Fu - rb) * factor) >> 4) & 0x3F003Fu);
+                g  += ((((0x003F00u - g) * factor) >> 4) & 0x003F00u);
+                const u32 c = rb | g;
+                const u32 v = ((c & 0x3Fu) << 18) | ((c & 0x3F00u) << 2) | ((c & 0x3F0000u) >> 14);
+                dst[i] = v | ((v & 0xC0C0C0u) >> 6) | 0xFF000000u;
+              }
+            } else {
+              for (u32 i = 0; i < 256; ++i) {
+                const u32 v0 = src[i];
+                u32 rb = v0 & 0x3F003Fu, g = v0 & 0x003F00u;
+                rb -= ((((rb * factor) + (0xFu * 0x010001u)) >> 4) & 0x3F003Fu);
+                g  -= ((((g * factor) + (0xFu * 0x000100u)) >> 4) & 0x003F00u);
+                const u32 c = rb | g;
+                const u32 v = ((c & 0x3Fu) << 18) | ((c & 0x3F00u) << 2) | ((c & 0x3F0000u) >> 14);
+                dst[i] = v | ((v & 0xC0C0C0u) >> 6) | 0xFF000000u;
+              }
+            }
+          }"""
               )
 
               kr_txt = replace_fn_block(
                   kr_txt,
                   r"void\s+output_vram_line\s*\(\s*const\s+u16\*\s+src\s*,\s*u16\s+reg\s*,\s*u32\*\s+dst\s*\)\s*\{",
                   """void output_vram_line(const u16* src, u16 reg, u32* dst) {
-  const u32 mode = reg >> 14;
-  u32 factor = reg & 0x1Fu;
-  if (factor > 16u) factor = 16u;
-  if ((mode != 1u && mode != 2u) || factor == 0u) {
-    for (u32 i = 0; i < 256; ++i) {
-      const u32 raw = src[i];
-      const u32 c = ((raw & 0x001Fu) << 1) | (((raw & 0x03E0u) >> 4) << 8) | (((raw & 0x7C00u) >> 9) << 16);
-      const u32 v = ((c & 0x3Fu) << 18) | ((c & 0x3F00u) << 2) | ((c & 0x3F0000u) >> 14);
-      dst[i] = v | ((v & 0xC0C0C0u) >> 6) | 0xFF000000u;
-    }
-    return;
-  }
-  for (u32 i = 0; i < 256; ++i) {
-    const u32 raw = src[i];
-    dst[i] = ((raw & 0x001Fu) << 1) | (((raw & 0x03E0u) >> 4) << 8) | (((raw & 0x7C00u) >> 9) << 16);
-  }
-  master_brightness(reg, dst);
-  expand_colours(dst);
-}"""
+            const u32 mode = reg >> 14;
+            u32 factor = reg & 0x1Fu;
+            if (factor > 16u) factor = 16u;
+            if ((mode != 1u && mode != 2u) || factor == 0u) {
+              for (u32 i = 0; i < 256; ++i) {
+                const u32 raw = src[i];
+                const u32 c = ((raw & 0x001Fu) << 1) | (((raw & 0x03E0u) >> 4) << 8) | (((raw & 0x7C00u) >> 9) << 16);
+                const u32 v = ((c & 0x3Fu) << 18) | ((c & 0x3F00u) << 2) | ((c & 0x3F0000u) >> 14);
+                dst[i] = v | ((v & 0xC0C0C0u) >> 6) | 0xFF000000u;
+              }
+              return;
+            }
+            for (u32 i = 0; i < 256; ++i) {
+              const u32 raw = src[i];
+              dst[i] = ((raw & 0x001Fu) << 1) | (((raw & 0x03E0u) >> 4) << 8) | (((raw & 0x7C00u) >> 9) << 16);
+            }
+            master_brightness(reg, dst);
+            expand_colours(dst);
+          }"""
               )
 
               kr_txt = replace_fn_block(
                   kr_txt,
                   r"void\s+span_factor\s*\([^;{}]*\)\s*\{",
                   """void span_factor(s32 xv0, u32 n, s32 xdiff, s32 w0n, s32 w0d, s32 w1d, u32* fac) {
-  if (w0d == w1d) {
-    const u32 d = static_cast<u32>(xdiff) * static_cast<u32>(w0d);
-    if (d == 0u) { for (u32 i = 0; i < n; ++i) fac[i] = 0u; return; }
-    const u64 num64 = static_cast<u64>(static_cast<u32>(w0n) << 8) << 16;
-    u32 step;
-    if ((num64 >> 51) == 0ULL) {
-      const u32 hi = static_cast<u32>(num64 >> 32), lo = static_cast<u32>(num64);
-      const double nf = hi ? (static_cast<double>(hi) * 4294967296.0 + static_cast<double>(lo)) : static_cast<double>(lo);
-      u64 q = static_cast<u64>(nf / static_cast<double>(d));
-      const s64 rem = static_cast<s64>(num64 - q * d);
-      if (rem < 0) --q; else if (static_cast<u64>(rem) >= d) ++q;
-      step = static_cast<u32>(q);
-    } else {
-      step = static_cast<u32>(num64 / d);
-    }
-    u32 cur = static_cast<u32>(xv0) * step;
-    for (u32 i = 0; i < n; ++i, cur += step) fac[i] = cur >> 16;
-    return;
-  }
-  const u32 uxv0 = static_cast<u32>(xv0);
-  const u32 num_step = static_cast<u32>(w0n) << 8;
-  const u32 den_step = static_cast<u32>(w0d) - static_cast<u32>(w1d);
-  u32 num = (uxv0 * static_cast<u32>(w0n)) << 8;
-  u32 den = uxv0 * static_cast<u32>(w0d) + static_cast<u32>(xdiff - xv0) * static_cast<u32>(w1d);
-  for (u32 i = 0; i < n; ++i, num += num_step, den += den_step) {
-    fac[i] = (den == 0u) ? 0u : static_cast<u32>(static_cast<double>(num) / static_cast<double>(den));
-  }
-}"""
+            if (w0d == w1d) {
+              const u32 d = static_cast<u32>(xdiff) * static_cast<u32>(w0d);
+              if (d == 0u) { for (u32 i = 0; i < n; ++i) fac[i] = 0u; return; }
+              const u64 num64 = static_cast<u64>(static_cast<u32>(w0n) << 8) << 16;
+              u32 step;
+              if ((num64 >> 51) == 0ULL) {
+                const u32 hi = static_cast<u32>(num64 >> 32), lo = static_cast<u32>(num64);
+                const double nf = hi ? (static_cast<double>(hi) * 4294967296.0 + static_cast<double>(lo)) : static_cast<double>(lo);
+                u64 q = static_cast<u64>(nf / static_cast<double>(d));
+                const s64 rem = static_cast<s64>(num64 - q * d);
+                if (rem < 0) --q; else if (static_cast<u64>(rem) >= d) ++q;
+                step = static_cast<u32>(q);
+              } else {
+                step = static_cast<u32>(num64 / d);
+              }
+              u32 cur = static_cast<u32>(xv0) * step;
+              for (u32 i = 0; i < n; ++i, cur += step) fac[i] = cur >> 16;
+              return;
+            }
+            const u32 uxv0 = static_cast<u32>(xv0);
+            const u32 num_step = static_cast<u32>(w0n) << 8;
+            const u32 den_step = static_cast<u32>(w0d) - static_cast<u32>(w1d);
+            u32 num = (uxv0 * static_cast<u32>(w0n)) << 8;
+            u32 den = uxv0 * static_cast<u32>(w0d) + static_cast<u32>(xdiff - xv0) * static_cast<u32>(w1d);
+            for (u32 i = 0; i < n; ++i, num += num_step, den += den_step) {
+              fac[i] = (den == 0u) ? 0u : static_cast<u32>(static_cast<double>(num) / static_cast<double>(den));
+            }
+          }"""
               )
 
               dda_helpers = """static inline s32 lin_at(s32 y0, s32 y1, s32 xv, s32 xdiff) {
-  if (y0 == y1) return y0;
-  if (y0 < y1) return y0 + static_cast<s32>(static_cast<s64>(y1 - y0) * xv / xdiff);
-  return y1 + static_cast<s32>(static_cast<s64>(y0 - y1) * (xdiff - xv) / xdiff);
-}
+            if (y0 == y1) return y0;
+            if (y0 < y1) return y0 + static_cast<s32>(static_cast<s64>(y1 - y0) * xv / xdiff);
+            return y1 + static_cast<s32>(static_cast<s64>(y0 - y1) * (xdiff - xv) / xdiff);
+          }
 
-static inline void leap_u64_divmod32(u64 num, u32 den, u32& q_out, u32& r_out) {
-  if (__builtin_expect((num >> 32) == 0ULL, 1)) {
-    const u32 n32 = static_cast<u32>(num);
-    const u32 q = static_cast<u32>(static_cast<double>(n32) / static_cast<double>(den));
-    q_out = q;
-    r_out = n32 - q * den;
-    return;
-  }
-  if (__builtin_expect((num >> 51) == 0ULL, 1)) {
-    const u32 hi = static_cast<u32>(num >> 32), lo = static_cast<u32>(num);
-    const double nf = static_cast<double>(hi) * 4294967296.0 + static_cast<double>(lo);
-    u64 q = static_cast<u64>(nf / static_cast<double>(den));
-    s64 rem = static_cast<s64>(num - q * den);
-    if (rem < 0) { --q; rem += den; }
-    else if (static_cast<u64>(rem) >= den) { ++q; rem -= den; }
-    q_out = static_cast<u32>(q);
-    r_out = static_cast<u32>(rem);
-    return;
-  }
-  q_out = static_cast<u32>(num / den);
-  r_out = static_cast<u32>(num % den);
-}
+          static inline void leap_u64_divmod32(u64 num, u32 den, u32& q_out, u32& r_out) {
+            if (__builtin_expect((num >> 32) == 0ULL, 1)) {
+              const u32 n32 = static_cast<u32>(num);
+              const u32 q = static_cast<u32>(static_cast<double>(n32) / static_cast<double>(den));
+              q_out = q;
+              r_out = n32 - q * den;
+              return;
+            }
+            if (__builtin_expect((num >> 51) == 0ULL, 1)) {
+              const u32 hi = static_cast<u32>(num >> 32), lo = static_cast<u32>(num);
+              const double nf = static_cast<double>(hi) * 4294967296.0 + static_cast<double>(lo);
+              u64 q = static_cast<u64>(nf / static_cast<double>(den));
+              s64 rem = static_cast<s64>(num - q * den);
+              if (rem < 0) { --q; rem += den; }
+              else if (static_cast<u64>(rem) >= den) { ++q; rem -= den; }
+              q_out = static_cast<u32>(q);
+              r_out = static_cast<u32>(rem);
+              return;
+            }
+            q_out = static_cast<u32>(num / den);
+            r_out = static_cast<u32>(num % den);
+          }
 
-template <typename StoreFn>
-[[gnu::always_inline]] static inline void leap_walk_lin_dda(s32 y0, s32 y1, s32 xv0, u32 n, s32 xdiff, StoreFn&& store) {
-  if (n == 0u) return;
-  if (y0 == y1) {
-    for (u32 i = 0; i < n; ++i) store(i, y0);
-    return;
-  }
-  if (__builtin_expect(xdiff > 0 && xv0 >= 0 && (static_cast<s64>(xv0) + static_cast<s64>(n) - 1) <= static_cast<s64>(xdiff), 1)) {
-    const u32 ud = static_cast<u32>(xdiff);
-    if (y0 < y1) {
-      const u64 d = static_cast<u64>(static_cast<s64>(y1) - static_cast<s64>(y0));
-      u32 q0, rem, qs, rs;
-      leap_u64_divmod32(d * static_cast<u32>(xv0), ud, q0, rem);
-      leap_u64_divmod32(d, ud, qs, rs);
-      s32 cur = y0 + static_cast<s32>(q0);
-      const s32 sqs = static_cast<s32>(qs);
-      for (u32 i = 0; i < n; ++i) {
-        store(i, cur);
-        cur += sqs;
-        rem += rs;
-        if (rem >= ud) { rem -= ud; ++cur; }
-      }
-      return;
-    } else {
-      const u64 d = static_cast<u64>(static_cast<s64>(y0) - static_cast<s64>(y1));
-      const u32 f0 = static_cast<u32>(xdiff - xv0);
-      u32 q0, r0, qs, rs;
-      leap_u64_divmod32(d * f0, ud, q0, r0);
-      leap_u64_divmod32(d, ud, qs, rs);
-      s32 cur = y1 + static_cast<s32>(q0);
-      s32 rem = static_cast<s32>(r0);
-      const s32 sqs = static_cast<s32>(qs), srs = static_cast<s32>(rs), sud = static_cast<s32>(ud);
-      for (u32 i = 0; i < n; ++i) {
-        store(i, cur);
-        cur -= sqs;
-        rem -= srs;
-        if (rem < 0) { rem += sud; --cur; }
-      }
-      return;
-    }
-  }
-  for (u32 i = 0; i < n; ++i) store(i, lin_at(y0, y1, xv0 + static_cast<s32>(i), xdiff));
-}"""
+          template <typename StoreFn>
+          [[gnu::always_inline]] static inline void leap_walk_lin_dda(s32 y0, s32 y1, s32 xv0, u32 n, s32 xdiff, StoreFn&& store) {
+            if (n == 0u) return;
+            if (y0 == y1) {
+              for (u32 i = 0; i < n; ++i) store(i, y0);
+              return;
+            }
+            if (__builtin_expect(xdiff > 0 && xv0 >= 0 && (static_cast<s64>(xv0) + static_cast<s64>(n) - 1) <= static_cast<s64>(xdiff), 1)) {
+              const u32 ud = static_cast<u32>(xdiff);
+              if (y0 < y1) {
+                const u64 d = static_cast<u64>(static_cast<s64>(y1) - static_cast<s64>(y0));
+                u32 q0, rem, qs, rs;
+                leap_u64_divmod32(d * static_cast<u32>(xv0), ud, q0, rem);
+                leap_u64_divmod32(d, ud, qs, rs);
+                s32 cur = y0 + static_cast<s32>(q0);
+                const s32 sqs = static_cast<s32>(qs);
+                for (u32 i = 0; i < n; ++i) {
+                  store(i, cur);
+                  cur += sqs;
+                  rem += rs;
+                  if (rem >= ud) { rem -= ud; ++cur; }
+                }
+                return;
+              } else {
+                const u64 d = static_cast<u64>(static_cast<s64>(y0) - static_cast<s64>(y1));
+                const u32 f0 = static_cast<u32>(xdiff - xv0);
+                u32 q0, r0, qs, rs;
+                leap_u64_divmod32(d * f0, ud, q0, r0);
+                leap_u64_divmod32(d, ud, qs, rs);
+                s32 cur = y1 + static_cast<s32>(q0);
+                s32 rem = static_cast<s32>(r0);
+                const s32 sqs = static_cast<s32>(qs), srs = static_cast<s32>(rs), sud = static_cast<s32>(ud);
+                for (u32 i = 0; i < n; ++i) {
+                  store(i, cur);
+                  cur -= sqs;
+                  rem -= srs;
+                  if (rem < 0) { rem += sud; --cur; }
+                }
+                return;
+              }
+            }
+            for (u32 i = 0; i < n; ++i) store(i, lin_at(y0, y1, xv0 + static_cast<s32>(i), xdiff));
+          }"""
 
               kr_txt = replace_fn_block(
                   kr_txt,
@@ -2034,38 +2034,38 @@ template <typename StoreFn>
                   kr_txt,
                   r"void\s+span_attrs5n_lin\s*\([^;{}]*\)\s*\{",
                   """void span_attrs5n_lin(const s32* y0, const s32* y1, s32 xv0, u32 n, s32 xdiff, u8* vr, u8* vg, u8* vb, s16* sc, s16* tc) {
-  u8* const cout[3] = {vr, vg, vb};
-  for (int k = 0; k < 3; ++k) {
-    u8* const dst = cout[k];
-    if (y0[k] == y1[k]) {
-      std::memset(dst, static_cast<u8>((static_cast<u32>(y0[k]) >> 3) & 0xFFu), n);
-    } else {
-      leap_walk_lin_dda(y0[k], y1[k], xv0, n, xdiff, [dst](u32 i, s32 v) {
-        dst[i] = static_cast<u8>((static_cast<u32>(v) >> 3) & 0xFFu);
-      });
-    }
-  }
-  leap_walk_lin_dda(y0[3], y1[3], xv0, n, xdiff, [sc](u32 i, s32 v) { sc[i] = static_cast<s16>(v); });
-  leap_walk_lin_dda(y0[4], y1[4], xv0, n, xdiff, [tc](u32 i, s32 v) { tc[i] = static_cast<s16>(v); });
-}"""
+            u8* const cout[3] = {vr, vg, vb};
+            for (int k = 0; k < 3; ++k) {
+              u8* const dst = cout[k];
+              if (y0[k] == y1[k]) {
+                std::memset(dst, static_cast<u8>((static_cast<u32>(y0[k]) >> 3) & 0xFFu), n);
+              } else {
+                leap_walk_lin_dda(y0[k], y1[k], xv0, n, xdiff, [dst](u32 i, s32 v) {
+                  dst[i] = static_cast<u8>((static_cast<u32>(v) >> 3) & 0xFFu);
+                });
+              }
+            }
+            leap_walk_lin_dda(y0[3], y1[3], xv0, n, xdiff, [sc](u32 i, s32 v) { sc[i] = static_cast<s16>(v); });
+            leap_walk_lin_dda(y0[4], y1[4], xv0, n, xdiff, [tc](u32 i, s32 v) { tc[i] = static_cast<s16>(v); });
+          }"""
               )
 
               kr_txt = replace_fn_block(
                   kr_txt,
                   r"void\s+span_attrs2n_lin\s*\([^;{}]*\)\s*\{",
                   """void span_attrs2n_lin(const s32* y0, const s32* y1, s32 xv0, u32 n, s32 xdiff, s16* sc, s16* tc) {
-  leap_walk_lin_dda(y0[3], y1[3], xv0, n, xdiff, [sc](u32 i, s32 v) { sc[i] = static_cast<s16>(v); });
-  leap_walk_lin_dda(y0[4], y1[4], xv0, n, xdiff, [tc](u32 i, s32 v) { tc[i] = static_cast<s16>(v); });
-}"""
+            leap_walk_lin_dda(y0[3], y1[3], xv0, n, xdiff, [sc](u32 i, s32 v) { sc[i] = static_cast<s16>(v); });
+            leap_walk_lin_dda(y0[4], y1[4], xv0, n, xdiff, [tc](u32 i, s32 v) { tc[i] = static_cast<s16>(v); });
+          }"""
               )
 
               kr_txt = replace_fn_block(
                   kr_txt,
                   r"void\s+span_attr_linear\s*\([^;{}]*\)\s*\{",
                   """void span_attr_linear(s32 y0, s32 y1, s32 xv0, u32 n, s32 xdiff, s32* out) {
-  if (y0 == y1) { for (u32 i = 0; i < n; ++i) out[i] = y0; return; }
-  leap_walk_lin_dda(y0, y1, xv0, n, xdiff, [out](u32 i, s32 v) { out[i] = v; });
-}"""
+            if (y0 == y1) { for (u32 i = 0; i < n; ++i) out[i] = y0; return; }
+            leap_walk_lin_dda(y0, y1, xv0, n, xdiff, [out](u32 i, s32 v) { out[i] = v; });
+          }"""
               )
 
               kr_txt, n_kr_iv = add_ivdep_to_256_loops(kr_txt)
@@ -2613,44 +2613,44 @@ template <typename StoreFn>
           m_rsp = re.search(r"\bvoid\s+Renderer3D::resolve_span\s*\([^;{}]*\)\s*\{", r3d_txt)
           assert m_rsp
           rsp_fast = """
-  if constexpr (textured && !aa && !shadow) {
-    if (sh.texels != nullptr && sh.blendmode < 2u && sh.polyalpha == 31u && !sh.wireframe) {
-      const u32* __restrict__ texels = sh.texels;
-      const u8* __restrict__ pass_p = sb.pass;
-      const s32* __restrict__ z_p = sb.z;
-      const u8* __restrict__ ra_p = sb.vr;
-      const u8* __restrict__ ga_p = sb.vg;
-      const u8* __restrict__ ba_p = sb.vb;
-      const s16* __restrict__ sa_p = sb.sc;
-      const s16* __restrict__ ta_p = sb.tc;
-      const s32 w = sh.width, h = sh.height, wm = w - 1, hm = h - 1;
-      const bool srep = sh.srep != 0, sflip = sh.sflip != 0, trep = sh.trep != 0, tflip = sh.tflip != 0;
-      const bool decal = (sh.blendmode & 1u) != 0u;
-      const u32 aref = sh.alpha_ref;
-      const u32 polyattr = sh.polyattr;
-      const u32 opq_attr = polyattr | static_cast<u32>(edge);
-      const bool write_z_xlu = sh.polyattr_z;
-      const u32 row = row_of(y) + 1u;
-      if (decal && 31u <= aref) return;
-      for (s32 x = xa; x < xb; ++x) {
-        const u32 i = static_cast<u32>(x - sb.x0);
-        if (x + 8 <= xb) {
+            if constexpr (textured && !aa && !shadow) {
+              if (sh.texels != nullptr && sh.blendmode < 2u && sh.polyalpha == 31u && !sh.wireframe) {
+                const u32* __restrict__ texels = sh.texels;
+                const u8* __restrict__ pass_p = sb.pass;
+                const s32* __restrict__ z_p = sb.z;
+                const u8* __restrict__ ra_p = sb.vr;
+                const u8* __restrict__ ga_p = sb.vg;
+                const u8* __restrict__ ba_p = sb.vb;
+                const s16* __restrict__ sa_p = sb.sc;
+                const s16* __restrict__ ta_p = sb.tc;
+                const s32 w = sh.width, h = sh.height, wm = w - 1, hm = h - 1;
+                const bool srep = sh.srep != 0, sflip = sh.sflip != 0, trep = sh.trep != 0, tflip = sh.tflip != 0;
+                const bool decal = (sh.blendmode & 1u) != 0u;
+                const u32 aref = sh.alpha_ref;
+                const u32 polyattr = sh.polyattr;
+                const u32 opq_attr = polyattr | static_cast<u32>(edge);
+                const bool write_z_xlu = sh.polyattr_z;
+                const u32 row = row_of(y) + 1u;
+                if (decal && 31u <= aref) return;
+                for (s32 x = xa; x < xb; ++x) {
+                  const u32 i = static_cast<u32>(x - sb.x0);
+                  if (x + 8 <= xb) {
           u64 p8; std::memcpy(&p8, pass_p + i, 8);
           if (p8 == 0ull) { x += 7; continue; }
-        }
-        if (!pass_p[i]) continue;
-        const u32 addr = row + static_cast<u32>(x);
-        const u32 dstattr = attr_[addr];
-        const s32 z = z_p[i];
-        if (!depth_pass<mode>(addr, z, dstattr)) continue;
-        s32 s = sa_p[i] >> 4, t = ta_p[i] >> 4;
-        if (srep) { s = (sflip && (s & w)) ? (wm - (s & wm)) : (s & wm); }
-        else { if (s < 0) s = 0; else if (s > wm) s = wm; }
-        if (trep) { t = (tflip && (t & h)) ? (hm - (t & hm)) : (t & hm); }
-        else { if (t < 0) t = 0; else if (t > hm) t = hm; }
-        const u32 packed = texels[static_cast<u32>(t * w + s)];
-        const u32 talpha = packed >> 16;
-        if (!decal) {
+                  }
+                  if (!pass_p[i]) continue;
+                  const u32 addr = row + static_cast<u32>(x);
+                  const u32 dstattr = attr_[addr];
+                  const s32 z = z_p[i];
+                  if (!depth_pass<mode>(addr, z, dstattr)) continue;
+                  s32 s = sa_p[i] >> 4, t = ta_p[i] >> 4;
+                  if (srep) { s = (sflip && (s & w)) ? (wm - (s & wm)) : (s & wm); }
+                  else { if (s < 0) s = 0; else if (s > wm) s = wm; }
+                  if (trep) { t = (tflip && (t & h)) ? (hm - (t & hm)) : (t & hm); }
+                  else { if (t < 0) t = 0; else if (t > hm) t = hm; }
+                  const u32 packed = texels[static_cast<u32>(t * w + s)];
+                  const u32 talpha = packed >> 16;
+                  if (!decal) {
           if (talpha <= aref) continue;
           u32 tr, tg, tb; rgb15_to_666(static_cast<u16>(packed), tr, tg, tb);
           const u32 r = ((tr + 1u) * (static_cast<u32>(ra_p[i]) + 1u) - 1u) >> 6;
@@ -2661,7 +2661,7 @@ template <typename StoreFn>
           } else {
             plot_translucent(addr, r | (g << 8) | (b << 16) | (talpha << 24), write_z_xlu ? static_cast<u32>(z) : 0xFFFFFFFFu, polyattr, false);
           }
-        } else {
+                  } else {
           u32 r, g, b;
           if (talpha == 31u) { rgb15_to_666(static_cast<u16>(packed), r, g, b); }
           else if (talpha == 0u) { r = ra_p[i]; g = ga_p[i]; b = ba_p[i]; }
@@ -2672,11 +2672,11 @@ template <typename StoreFn>
             b = ((tb * talpha) + (static_cast<u32>(ba_p[i]) * (31u - talpha))) >> 5;
           }
           depth_[addr] = z; color_[addr] = r | (g << 8) | (b << 16) | (31u << 24); attr_[addr] = opq_attr;
-        }
-      }
-      return;
-    }
-  }"""
+                  }
+                }
+                return;
+              }
+            }"""
           r3d_txt = r3d_txt[:m_rsp.end()] + rsp_fast + r3d_txt[m_rsp.end():]
           r3d_txt, n_p8s = re.subn(
               r"(if\s*\(\s*!sb\.pass\[i\]\s*\)\s*continue\s*;)",
@@ -2689,26 +2689,26 @@ template <typename StoreFn>
           r3d_txt, n_ptm = re.subn(
               r"u32\s+live\s*=\s*0\s*;\s*for\s*\(\s*u32\s+i\s*=\s*0\s*;\s*i\s*<\s*npoly\s*;\s*\+\+i\s*\)\s*\{\s*const\s+Polygon&\s+p\s*=\s*\*polys\[i\]\s*;\s*if\s*\(\s*p\.degenerate\s*\)\s*continue\s*;\s*\+\+live\s*;\s*Shade\s+sh\s*;[^}]*?if\s*\(\s*texture_fields\(sh,\s*p\)\s*\)\s*\{\s*const\s+TextureCache::Ref\s+r\s*=\s*texcache_\.lookup_ref\(\*vm_,\s*sh\.fmt,\s*sh\.base,\s*static_cast<u32>\(sh\.width\),\s*static_cast<u32>\(sh\.height\),\s*sh\.texpal,\s*sh\.alpha0\);\s*poly_texels_\[i\]\s*=\s*r\.texels\s*;\s*\}\s*\}",
               """u32 live = 0;
-  u64 _prev_tkey = ~u64{0};
-  const u32* _prev_texels = nullptr;
-  for (u32 i = 0; i < npoly; ++i) {
-    const Polygon& p = *polys[i];
-    if (p.degenerate) continue;
-    ++live;
-    if ((dispcnt_ & 1u) && ((p.texparam >> 26) & 7u) != 0u) {
-      const u64 _tkey = (static_cast<u64>(p.texparam & 0x3FF0FFFFu) << 16) | static_cast<u64>(p.texpal & 0xFFFFu);
-      if (_tkey == _prev_tkey) {
-        poly_texels_[i] = _prev_texels;
-      } else {
-        Shade sh;
-        _prev_texels = texture_fields(sh, p)
+            u64 _prev_tkey = ~u64{0};
+            const u32* _prev_texels = nullptr;
+            for (u32 i = 0; i < npoly; ++i) {
+              const Polygon& p = *polys[i];
+              if (p.degenerate) continue;
+              ++live;
+              if ((dispcnt_ & 1u) && ((p.texparam >> 26) & 7u) != 0u) {
+                const u64 _tkey = (static_cast<u64>(p.texparam & 0x3FF0FFFFu) << 16) | static_cast<u64>(p.texpal & 0xFFFFu);
+                if (_tkey == _prev_tkey) {
+                  poly_texels_[i] = _prev_texels;
+                } else {
+                  Shade sh;
+                  _prev_texels = texture_fields(sh, p)
           ? texcache_.lookup_ref(*vm_, sh.fmt, sh.base, static_cast<u32>(sh.width), static_cast<u32>(sh.height), sh.texpal, sh.alpha0).texels
           : nullptr;
-        _prev_tkey = _tkey;
-        poly_texels_[i] = _prev_texels;
-      }
-    }
-  }""",
+                  _prev_tkey = _tkey;
+                  poly_texels_[i] = _prev_texels;
+                }
+              }
+            }""",
               r3d_txt, count=1
           )
           assert n_ptm == 1
