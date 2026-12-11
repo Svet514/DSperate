@@ -65,7 +65,7 @@ jobs:
           database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
           license = "GPLv3+"
           permissions = "dynarec_optional"
-          display_version = "v4.2.0-leapstergs-unified-v38"
+          display_version = "v4.2.0-leapstergs-unified-v39"
           supports_no_game = "false"
           firmware_count = 3
           firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -1221,7 +1221,7 @@ jobs:
               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_ior;\n'
               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_iow;\n'
               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_io_fast;\n'
-              'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_io_dma9_dad[4] = {};\n'
+              'extern "C" { __attribute__((visibility("hidden"))) unsigned g_leap_io_dma9_dad[4] = {}; }\n'
               'namespace {\n'
               'static constexpr uint8_t kIoDmaCh[12] = {0,0,0, 1,1,1, 2,2,2, 3,3,3};\n'
               'static constexpr uint8_t kIoDmaRem[12] = {0,4,8, 0,4,8, 0,4,8, 0,4,8};\n'
@@ -2459,7 +2459,7 @@ jobs:
           ohb_lines = sorted(set(int(x) for x in re.findall(r"\bline_\s*(?:==|!=|<=|>=|<|>)\s*(\d+)", ohb_b) if 193 <= int(x) <= 260))
           vb_stops = sorted(set([214, 215, 262] + ohb_lines))
           excl_vb = "".join(f" && line_ != {ln}u" for ln in sorted(set([214, 215] + ohb_lines)))
-          vb_stop_clamp = " ".join(f"if ({ln}u > cur_line && {ln}u < tgt) tgt = {ln}u;" for ln in vb_stops)
+          vb_stop_clamp = "\n              ".join(f"if ({ln}u > cur_line && {ln}u < tgt) tgt = {ln}u;" for ln in vb_stops)
           no_hdma = "(g_leap_hb_dma_crit_mask == 0u)"
           skp_vis = f"(skip_frame_ && !lazy_enabled_ && !run_fifo_ && {no_hdma} && g_leap_hb_poll_guard == 0u)"
           no_hb_irq = "(((nds_.io.dispstat[0] | nds_.io.dispstat[1]) & 0x10u) == 0u)"
@@ -4249,7 +4249,7 @@ jobs:
           )
           r3d_txt, n_bdr2 = re.subn(
               r"\bclear_border\(192\);",
-              "if (dispcnt_ & (1u << 5)) clear_border(192);",
+              "{ if (dispcnt_ & (1u << 5)) clear_border(192); }",
               r3d_txt, count=1
           )
           r3d_txt, n_hy_updn = re.subn(
@@ -5421,7 +5421,7 @@ jobs:
           RETRO_API void retro_get_system_info(retro_system_info* info) {
             std::memset(info, 0, sizeof *info);
             info->library_name = "DSperate";
-            info->library_version = "v4.2.0-leapstergs-unified-v38";
+            info->library_version = "v4.2.0-leapstergs-unified-v39";
             info->valid_extensions = "nds|zip";
             info->need_fullpath = true;
             info->block_extract = true;
@@ -5635,6 +5635,313 @@ jobs:
               apply_arm9_timing_mode(dual_3d_active ? d3d_auto_timing : Arm9Timing::SuperTurbo, false);
               target_quantum = 4260;
               g_leap_probe9  = 256;
+              if (dual_3d_active) {
+                target_clk9_mul32 = 32u;
+                eff_fs_mode = (pace_debt_us > 34000) ? SkipMode::Deadline4
+                            : (pace_debt_us > 10000) ? SkipMode::Deadline2
+                            : SkipMode::Deadline1;
+              } else if (gov_in_3d) {
+                const unsigned base_3d = (last_xit_per_f > 100u) ? std::max(12u, auto_3d_mul32) : ((last_xit_per_f > 40u) ? std::max(10u, auto_3d_mul32) : auto_3d_mul32);
+                target_clk9_mul32 = std::min(18u, base_3d + gov_u9_boost);
+                const bool top_3d_shown = (cfg_layout == LayoutMode::Stacked) || view_top_toggle;
+                eff_fs_mode = top_3d_shown ? ((pace_debt_us > 42000) ? SkipMode::Deadline5 : (pace_debt_us > 30000) ? SkipMode::Deadline4 : (pace_debt_us > 18000) ? SkipMode::Deadline3 : SkipMode::Deadline2) : SkipMode::Deadline2;
+              } else {
+                target_clk9_mul32 = 32u;
+                eff_fs_mode = (pace_debt_us > 36000) ? SkipMode::Deadline5
+                            : (pace_debt_us > 24000) ? SkipMode::Deadline4
+                            : (pace_debt_us > 14000) ? SkipMode::Deadline3
+                            : SkipMode::Deadline2;
+              }
+            } else {
+              g_leap_probe9 = 256;
+            }
+
+            const bool post_boot = (nds && !nds->dsi && nds->frame_count > 180u);
+            const unsigned eff_mul32 = post_boot ? target_clk9_mul32 : 32u;
+            g_leap_clk9_mul      = eff_mul32;
+            g_leap_clk9_recip    = recip_for_mul32(eff_mul32);
+            const bool use_25pct_arm7 = post_boot && clk7_half_opt && gov_in_3d && !dual_3d_active && (last_u7_pct < 38u);
+            g_leap_shift7        = use_25pct_arm7 ? 3u : ((post_boot && clk7_half_opt) ? 2u : 1u);
+            g_leap_slice_quantum = post_boot ? target_quantum : 2048;
+            g_leap_pxi_coalesce  = post_boot && pxi_coal_opt;
+            g_leap_inline_dma    = post_boot && inline_dma_opt;
+            g_leap_cart_burst    = post_boot && cart_burst_opt;
+            g_leap_spu_shift     = cfg_spu_shift;
+
+            const bool cur_frame_skipped = (!nds || nds->frame_count == 0u) ? false : nds->gpu.will_skip_frame();
+
+            bool want_skip = false;
+            uint32_t max_skips = 0u;
+            g_leap_d3d_skip_pairs = 0u;
+            if (tot_frames > 20u) {
+              if (eff_fs_mode == SkipMode::Fixed1) {
+                want_skip = ((tot_frames & 1u) == 0u); max_skips = 1u;
+                if (d3d_alternating) { g_leap_d3d_skip_pairs = 1u; last_d3d_skip_tier = 2u; want_skip = true; }
+              } else if (eff_fs_mode == SkipMode::Fixed2) {
+                want_skip = ((tot_frames % 3u) != 2u); max_skips = 2u;
+                if (d3d_alternating) { g_leap_d3d_skip_pairs = 2u; last_d3d_skip_tier = 4u; want_skip = true; }
+              } else if (eff_fs_mode == SkipMode::Deadline1 || eff_fs_mode == SkipMode::Deadline2 ||
+                         eff_fs_mode == SkipMode::Deadline3 || eff_fs_mode == SkipMode::Deadline4 ||
+                         eff_fs_mode == SkipMode::Deadline5) {
+                max_skips = (eff_fs_mode == SkipMode::Deadline1) ? 1u
+                          : (eff_fs_mode == SkipMode::Deadline2) ? 2u
+                          : (eff_fs_mode == SkipMode::Deadline3) ? 3u
+                          : (eff_fs_mode == SkipMode::Deadline4) ? 4u : 5u;
+                if (d3d_alternating) {
+                  consec_skips = 0u;
+                  const unsigned pairs = (max_skips >= 4u && pace_debt_us > 34000) ? 2u
+                                       : (pace_debt_us > 10000) ? 1u : 0u;
+                  g_leap_d3d_skip_pairs = pairs;
+                  last_d3d_skip_tier = pairs * 2u;
+                  want_skip = (pairs > 0u);
+                } else {
+                  last_d3d_skip_tier = 0u;
+                  if (pace_debt_us > 5500 && consec_skips < max_skips) { want_skip = true; ++consec_skips; }
+                  else consec_skips = 0u;
+                }
+              }
+            }
+
+            if (input_poll_cb) input_poll_cb();
+            poll_hw_touch();
+
+            // Instant 1-frame SELECT (Minus button) toggle
+            bool pass_select = false;
+            if (input_state_cb) {
+              if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT)) {
+                if (!sel_prev) {
+                  if (cfg_layout != LayoutMode::Stacked && cfg_layout != LayoutMode::BottomLocked) view_top_toggle = !view_top_toggle;
+                  sel_hold_frames = 0u;
+                }
+                sel_prev = true; ++sel_hold_frames;
+                pass_select = (sel_hold_frames >= 45u);
+              } else {
+                sel_prev = false; sel_hold_frames = 0u;
+              }
+            }
+
+            // V36 Item 1: Native DSperate POWCNT1 mapping (fb(1)=Bottom Touch, fb(0)=Top); swap only if manually enabled!
+            const bool eff_swap_screens = (swap_screens_mode == 2u);
+            const int top_fb_idx   = eff_swap_screens ? 1 : 0;
+            const int btm_fb_idx   = eff_swap_screens ? 0 : 1;
+            const int shown_fb_idx = view_top_toggle ? top_fb_idx : btm_fb_idx;
+
+            // Single-View Hidden-Screen 2D Culling (Engine B & non-capturing Engine A skip hidden screen; capture stays 100% intact)
+            if (cfg_layout == LayoutMode::Stacked || !g_leap_cull_hidden_3d) {
+              nds->gpu.set_screen_visible(0, true); nds->gpu.set_screen_visible(1, true);
+            } else {
+              nds->gpu.set_screen_visible(shown_fb_idx, true);
+              nds->gpu.set_screen_visible(1 - shown_fb_idx, false);
+            }
+            nds->gpu.set_frameskip_capture(skip_cap_on && (auto_gov_on || manual_fs_mode != SkipMode::Off));
+
+            static const struct { unsigned id; ds::u32 btn; } map[] = {
+              {RETRO_DEVICE_ID_JOYPAD_A, ds::io::Io::BTN_A},         {RETRO_DEVICE_ID_JOYPAD_B, ds::io::Io::BTN_B},
+              {RETRO_DEVICE_ID_JOYPAD_X, ds::io::Io::BTN_X},         {RETRO_DEVICE_ID_JOYPAD_Y, ds::io::Io::BTN_Y},
+              {RETRO_DEVICE_ID_JOYPAD_L, ds::io::Io::BTN_L},         {RETRO_DEVICE_ID_JOYPAD_R, ds::io::Io::BTN_R},
+              {RETRO_DEVICE_ID_JOYPAD_START, ds::io::Io::BTN_START}, {RETRO_DEVICE_ID_JOYPAD_UP, ds::io::Io::BTN_UP},
+              {RETRO_DEVICE_ID_JOYPAD_DOWN, ds::io::Io::BTN_DOWN},   {RETRO_DEVICE_ID_JOYPAD_LEFT, ds::io::Io::BTN_LEFT},
+              {RETRO_DEVICE_ID_JOYPAD_RIGHT, ds::io::Io::BTN_RIGHT},
+            };
+
+            ds::input::Frame in;
+            ds::u32 pressed = 0;
+            if (input_state_cb) {
+              for (const auto& m : map)
+                if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, m.id)) pressed |= 1u << m.btn;
+              if (pass_select) pressed |= 1u << ds::io::Io::BTN_SELECT;
+              if (nds->slot2 && nds->slot2->kind() == ds::slot2::Kind::GuitarGrip) {
+                static const unsigned fret_id[4] = {RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_L2,
+                                                    RETRO_DEVICE_ID_JOYPAD_R2, RETRO_DEVICE_ID_JOYPAD_R};
+                for (int i = 0; i < 4; ++i)
+                  if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, fret_id[i])) in.frets |= 1u << i;
+                pressed &= ~((1u << ds::io::Io::BTN_L) | (1u << ds::io::Io::BTN_R));
+              }
+            }
+            in.buttons = static_cast<ds::u16>(pressed);
+
+            if (hw_touch_down) {
+              if (cfg_layout == LayoutMode::Stacked) {
+                if (hw_raw_y >= 120 && hw_raw_x >= 80 && hw_raw_x < 240) {
+                  in.down = true;
+                  in.x = static_cast<ds::u8>(std::clamp(((hw_raw_x - 80) * 256) / 160, 0, 255));
+                  in.y = static_cast<ds::u8>(std::clamp(((hw_raw_y - 120) * 192) / 120, 0, 191));
+                }
+              } else if (!view_top_toggle) {
+                in.down = true;
+                in.x = static_cast<ds::u8>(std::clamp((hw_raw_x * 256) / 320, 0, 255));
+                in.y = static_cast<ds::u8>(std::clamp((hw_raw_y * 192) / 240, 0, 191));
+              }
+            } else if (input_state_cb && input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED)) {
+              const int px = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
+              const int py = input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
+              if (cfg_layout == LayoutMode::Stacked) {
+                if (py >= 0) {
+                  const int sx = ((px + 0x7fff) * int(OUT_W)) / 0xffff;
+                  if (sx >= 80 && sx < 240) {
+                    in.down = true;
+                    in.x = static_cast<ds::u8>(std::clamp(((sx - 80) * 256) / 160, 0, 255));
+                    in.y = static_cast<ds::u8>(std::clamp((py * 192) / 0x8000, 0, 191));
+                  }
+                }
+              } else if (!view_top_toggle) {
+                in.down = true;
+                in.x = static_cast<ds::u8>(std::clamp(((px + 0x7fff) * int(DS_W)) / 0xffff, 0, 255));
+                in.y = static_cast<ds::u8>(std::clamp(((py + 0x7fff) * int(DS_H)) / 0xffff, 0, 191));
+              }
+            }
+
+            if (in.down) { t_last_tx = in.x; t_last_ty = in.y; ++t_tch_f; }
+
+            if (analog_on && input_state_cb) {
+              in.cpad_x = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+              in.cpad_y = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+              in.cstick_x = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
+              in.cstick_y = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
+              in.zl = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2);
+              in.zr = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2);
+            }
+
+            if (!mic && mic_if.open_mic && nds->io.mic_used()) {
+              retro_microphone_params_t p{MIC_RATE};
+              mic = mic_if.open_mic(&p);
+              if (mic && !mic_if.set_mic_state(mic, true)) { mic_if.close_mic(mic); mic = nullptr; }
+              if (!mic) mic_if.open_mic = nullptr;
+            }
+            if (mic) {
+              const int n = mic_if.read_mic(mic, mic_buf, sizeof mic_buf / sizeof mic_buf[0]);
+              ds::input::apply(*nds, in, n > 0 ? mic_buf : nullptr, n > 0 ? size_t(n) : 0);
+            } else {
+              ds::input::apply(*nds, in);
+            }
+
+            if (eff_fs_mode == SkipMode::Period) {
+              if (fs_left <= 0) {
+                const bool need_sk = fs_behind_cb || (tot_frames > 20u && pace_debt_us > 5500);
+                const bool sk = need_sk && fs_blocks < FS_LIMIT;
+                fs_blocks = sk ? fs_blocks + 1 : 0;
+                fs_in_skip = sk;
+                fs_left = std::max<int>(d3d_alternating ? 2 : 1, static_cast<int>(nds->gpu.display_phase_period()));
+              }
+              --fs_left;
+              nds->gpu.set_frame_skip(fs_in_skip);
+            } else if (eff_fs_mode == SkipMode::AutoCb) {
+              nds->gpu.set_frame_skip(fs_behind_cb);
+            } else if (eff_fs_mode != SkipMode::Off) {
+              nds->gpu.set_frame_skip(want_skip);
+            } else {
+              nds->gpu.set_frame_skip(false);
+            }
+
+            const bool active_3d_debt = !dual_3d_active && (tot_frames > 30u) && g_leap_skip_3d_geom && (max_skips > 0u) && (pace_debt_us > 5500);
+            g_leap_3d_heavy_debt = active_3d_debt && (pace_debt_us > 35000);
+            if (active_3d_debt) {
+              g_leap_3d_cull_target = (max_skips >= 4u) ? 3u : (max_skips >= 3u) ? 2u : 1u;
+              g_leap_sync_3d_skip   = gov_in_3d;
+            } else {
+              g_leap_3d_cull_target = 0u;
+              g_leap_sync_3d_skip   = false;
+            }
+            g_leap_3d_active_frame = 0u;
+            g_leap_3d_fifo_words   = 0u;
+
+            const bool sample_this = telemetry_on && ((tot_frames & 7u) == 0u);
+            g_leap_prof_sample = sample_this;
+            g_leap_telemetry_on = telemetry_on;
+            if (sample_this) ++t_prof_f;
+
+            const uint64_t tc0 = now_us();
+            nds->run_frame();
+            const uint64_t t_after_core = now_us();
+            t_core_us += (t_after_core - tc0);
+            g_leap_prof_sample = false;
+
+            const bool frame_was_skipped = cur_frame_skipped || g_leap_d3d_hold_present;
+            if (sample_this && !cur_frame_skipped) ++t_prof_r;
+
+            if (nds->frame_count > 180u) {
+              const bool heavy_3d_hw = ((nds->io.powcnt1 & 0x000Cu) == 0x000Cu) &&
+                                       !dual_3d_active &&
+                                       !nds->gpu.leap_has_capture_or_d3d() &&
+                                       (g_leap_3d_fifo_words >= 1024u);
+              if (dual_3d_active || nds->gpu.leap_has_capture_or_d3d()) {
+                gov_in_3d = false; gov_3d_hot = 0u; gov_2d_calm = 30u; gov_u9_boost = 0u;
+              } else if (heavy_3d_hw) {
+                gov_2d_calm = 0u;
+                if (++gov_3d_hot >= 6u) gov_in_3d = true;
+              } else {
+                if (gov_3d_hot > 0u) --gov_3d_hot;
+                if (++gov_2d_calm >= 24u) { gov_in_3d = false; gov_3d_hot = 0u; gov_u9_boost = 0u; }
+              }
+              g_leap_gov_in_3d = gov_in_3d && !dual_3d_active;
+            }
+
+            if (nds->slot2 && have_rumble) {
+              if (nds->slot2->rumble_events() != rumble_seen) {
+                rumble_seen = nds->slot2->rumble_events();
+                rumble_if.set_rumble_state(0, RETRO_RUMBLE_STRONG, 0xffff);
+                rumble_off_in = 3;
+              } else if (rumble_off_in && --rumble_off_in == 0) {
+                rumble_if.set_rumble_state(0, RETRO_RUMBLE_STRONG, 0);
+              }
+            }
+            if (const ds::slot2::GameCart* g = nds->gba_cart(); g && g->save_dirty()) {
+              static unsigned quiet = 0;
+              if (g->save_writes() != gba_writes_seen) { gba_writes_seen = g->save_writes(); quiet = 0; }
+              else if (++quiet >= 60) { flush_gba_save(); quiet = 0; }
+            }
+
+            uint64_t blit_this_us = 0, vcb_this_us = 0;
+            if (frame_was_skipped && tot_frames > 2u) {
+              ++t_vskp;
+              if (!skip_vcb_on) {
+                const uint64_t tv0 = now_us();
+                video_cb(nullptr, OUT_W, OUT_H, OUT_W * 2u);
+                vcb_this_us = (now_us() - tv0);
+                t_vcb_us += vcb_this_us;
+              }
+            } else {
+              ++t_vreal;
+              uint16_t* dst = fb_out[fb_idx];
+              fb_idx ^= 1u;
+              const uint64_t tb0 = now_us();
+              if (cfg_layout == LayoutMode::Stacked) {
+                blit_half_160x120_at(dst, nds->gpu.framebuffer(top_fb_idx));
+                blit_half_160x120_at(dst + 120u * OUT_W, nds->gpu.framebuffer(btm_fb_idx));
+              } else {
+                blit_single_256x192_to_320x240(dst, nds->gpu.framebuffer(shown_fb_idx));
+              }
+              const uint64_t tv0 = now_us();
+              blit_this_us = (tv0 - tb0);
+              t_blt_us += blit_this_us;
+              video_cb(dst, OUT_W, OUT_H, OUT_W * 2u);
+              vcb_this_us = (now_us() - tv0);
+              t_vcb_us += vcb_this_us;
+            }
+
+            const int64_t pure_work_us = static_cast<int64_t>((t_after_core - t0) + blit_this_us + vcb_this_us);
+            pace_debt_us = std::clamp<int64_t>(pace_debt_us + pure_work_us - NDS_FRAME_US, 0, NDS_FRAME_US * 3);
+
+
+            push_resampled_audio();
+
+            t_cap9_acc += ((1120380ULL * eff_mul32) >> 5);
+            ++tot_frames; ++t_fps;
+            const uint64_t t_end = now_us();
+            t_emu_us += (t_end - t0);
+
+            if (telemetry_on && (t_end - t_win_us) >= 1000000ULL) {
+              open_telemetry_log();
+              ++t_sec;
+              const unsigned div_f = t_fps ? t_fps : 1u;
+              const uint64_t cap9 = t_cap9_acc ? t_cap9_acc : (uint64_t(div_f) * ((1120380ULL * eff_mul32) >> 5));
+              const uint64_t cap7 = uint64_t(div_f) * (1120380ULL >> g_leap_shift7);
+              const unsigned u9 = unsigned((g_leap_diag_cyc9 * 100ULL) / (cap9 ? cap9 : 1ULL));
+              const unsigned u7 = unsigned((g_leap_diag_cyc7 * 100ULL) / (cap7 ? cap7 : 1ULL));
+              last_u9_pct = u9;
+              last_u7_pct = (g_leap_shift7 == 3u) ? (u7 >> 1) : u7;
+              last_xit_per_f = g_leap_diag_mid_exits / div_f;
+              last_cart_dma_per_f = g_leap_diag_dma_cart / div_f;
               if (dual_3d_active) {
                 gov_u9_boost = 0u;
               } else if (gov_in_3d) {
