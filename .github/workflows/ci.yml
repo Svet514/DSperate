@@ -299,12 +299,21 @@ jobs:
               tcc_txt, count=1
           )
           tcc_txt, n_tcdec_cnt = re.subn(r"\+\+decodes_;", "++decodes_; ++g_leap_diag_tex_decodes;", tcc_txt)
-          tcc_txt, n_tcag = re.subn(
-              r"e\.alpha_grid\s*=\s*alpha_grid_of\([^;]+;\s*e\.transparent\s*=\s*e\.alpha_grid\s*!=\s*0\s*;\s*if\s*\(e\.fmt\s*==\s*1\s*\|\|\s*e\.fmt\s*==\s*6\)\s*\{[^}]*\}\s*else\s*\{[^}]*\}",
-              "e.alpha_grid = 0; e.transparent = (e.fmt == 1 || e.fmt == 6 || e.fmt == 5 || e.fmt == 7 || (e.fmt >= 2 && e.fmt <= 4 && e.alpha0 == 0)); e.grid31 = ~u64{0}; e.grid_part = 0;",
-              tcc_txt, count=1
+          m_tcag = re.search(
+              r"e\.alpha_grid\s*=\s*alpha_grid_of\([^;]+;\s*e\.transparent\s*=\s*e\.alpha_grid\s*!=\s*0\s*;\s*if\s*\(\s*e\.fmt\s*==\s*1\s*\|\|\s*e\.fmt\s*==\s*6\s*\)\s*\{",
+              tcc_txt
           )
-          assert n_tck == 1 and n_tcc == 1 and n_tcf1 == 1 and n_tcf2 == 1 and n_tcdec_cnt == 2 and n_tcag == 1
+          assert m_tcag
+          _, _tcag_if_end = span_block(tcc_txt, m_tcag.end())
+          m_tcag_else = re.match(r"\s*else\s*\{", tcc_txt[_tcag_if_end + 1:])
+          assert m_tcag_else
+          _, _tcag_else_end = span_block(tcc_txt, _tcag_if_end + 1 + m_tcag_else.end())
+          tcc_txt = (
+              tcc_txt[:m_tcag.start()]
+              + "e.alpha_grid = 0; e.transparent = (e.fmt == 1 || e.fmt == 6 || e.fmt == 5 || e.fmt == 7 || (e.fmt >= 2 && e.fmt <= 4 && e.alpha0 == 0)); e.grid31 = ~u64{0}; e.grid_part = 0;"
+              + tcc_txt[_tcag_else_end + 1:]
+          )
+          assert n_tck == 1 and n_tcc == 1 and n_tcf1 == 1 and n_tcf2 == 1 and n_tcdec_cnt == 2
           open(tcc_path, "w", encoding="utf-8").write(tcc_txt)
           log_patch("[V37-TexCache] Rendered-frame LRU clock + 10.5MB hysteresis eviction + dead alpha_grid_of removal + last_entry_ memo")
 
@@ -1103,7 +1112,7 @@ jobs:
               'ds::u64 g_leap_vc_poll_f = ~ds::u64{0};\n'
               'ds::u32 g_leap_vc_poll_ln = ~0u, g_leap_vc_poll_hits = 0u;\n'
               'static inline ds::u16 leap_note_vcount_read(ds::u64 frame, ds::u16 vc_val) {\n'
-              '  if (frame == g_leap_vc_poll_f && vc_val == g_leap_vc_poll_ln) {\n'
+              '  if (frame == g_leap_vc_poll_f && static_cast<ds::u32>(vc_val) == g_leap_vc_poll_ln) {\n'
               '    if (++g_leap_vc_poll_hits >= 12u) g_leap_hb_poll_guard = 3u;\n'
               '  } else {\n'
               '    g_leap_vc_poll_f = frame; g_leap_vc_poll_ln = vc_val; g_leap_vc_poll_hits = 1u;\n'
@@ -2291,7 +2300,7 @@ jobs:
           ohb_lines = sorted(set(int(x) for x in re.findall(r"\bline_\s*(?:==|!=|<=|>=|<|>)\s*(\d+)", ohb_b) if 193 <= int(x) <= 260))
           vb_stops = sorted(set([214, 215, 262] + ohb_lines))
           excl_vb = "".join(f" && line_ != {ln}u" for ln in sorted(set([214, 215] + ohb_lines)))
-          vb_stop_clamp = "".join(f" if ({ln}u > cur_line && {ln}u < tgt) tgt = {ln}u;" for ln in vb_stops)
+          vb_stop_clamp = "\n    ".join(f"if ({ln}u > cur_line && {ln}u < tgt) tgt = {ln}u;" for ln in vb_stops)
           no_hdma = "(g_leap_hb_dma_crit_mask == 0u)"
           skp_vis = f"(skip_frame_ && !lazy_enabled_ && !run_fifo_ && {no_hdma} && g_leap_hb_poll_guard == 0u)"
           no_hb_irq = "(((nds_.io.dispstat[0] | nds_.io.dispstat[1]) & 0x10u) == 0u)"
@@ -3645,7 +3654,7 @@ jobs:
               "const u32 up = row_of((y > 0 && leap_skip_3d_y(y - 1)) ? y : (y - 1)) + 1, dn = row_of((y < 191 && leap_skip_3d_y(y + 1)) ? y : (y + 1)) + 1;",
               r3d_txt, count=1
           )
-          hy_blend_pass = """if (g_leap_3d_y_mode != 0u) {
+          hy_blend_pass = r"""if (g_leap_3d_y_mode != 0u) {
               for (s32 y = y0; y < y1; ++y) {
                 if (!leap_skip_3d_y(y)) continue;
                 ++g_leap_diag_hy_lines;
