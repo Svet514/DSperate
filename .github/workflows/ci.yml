@@ -1158,6 +1158,7 @@ jobs:
               )
 
           iot = (
+              '#include <cstdint>\n'
               '#include "core/nds.h"\n'
               '#include <algorithm>\n'
               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_clk9_mul;\n'
@@ -2232,8 +2233,10 @@ jobs:
 
           gpuc_path = "dsperate_src/src/core/gpu/gpu.cpp"
           gpuc_txt = (
+              '#include <cstdint>\n'
               '#include <ctime>\n'
               '#include <cstring>\n'
+              '#include "core/types.h"\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_cull_hidden_3d;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_coalesce_hblank;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_skip_hb_irq;\n'
@@ -2265,7 +2268,7 @@ jobs:
               'unsigned g_leap_saved_mul9 = 0u, g_leap_saved_rcp9 = 0u;\n'
               'uint16_t g_leap_2d_reg_val[2][48] = {};\n'
               'uint64_t g_leap_2d_reg_valid[2] = {0ULL, 0ULL};\n'
-              'static inline bool leap_is_pure_2d_state_half(ds::u32 off) {\n'
+              'static inline bool leap_is_pure_2d_state_half(uint32_t off) {\n'
               '  if ((off & 1u) != 0u || off < 0x08u || off >= 0x56u) return false;\n'
               '  if ((off >= 0x28u && off < 0x30u) || (off >= 0x38u && off < 0x40u) || off == 0x4Eu) return false;\n'
               '  return true;\n'
@@ -4123,6 +4126,7 @@ jobs:
           #include "core/cpu/jit/jit.h"
           #endif
 
+          #include <cstdint>
           #include <cstdarg>
           #include <cstdio>
           #include <cstdlib>
