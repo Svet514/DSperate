@@ -2226,29 +2226,29 @@ jobs:
               gpuc_txt, count=1
           )
           line215_cull = """g_leap_cull_d3d_phase_next = false;
-      if (!skip_next_ && g_leap_cull_hidden_3d && (g_leap_dual_3d_latched || g_leap_dual_3d_guard > 0u || phase_period_ > 1) &&
-          (screen_visible_[0] != screen_visible_[1]) && g_leap_prot_cap_hold == 0u && !run_fifo_) {
-        const int _hid = screen_visible_[0] ? 1 : 0;
-        const int _vis = 1 - _hid;
-        const int _nscr = (nds_.io.powcnt1 & 0x8000u) ? 0 : 1;
-        const u32 _ndm  = (engine[0].dispcnt() >> 16) & 3u;
-        const bool _ncap = (capcnt_ & 0x80000000u) != 0u;
-        const u32 _ndst = (capcnt_ >> 16) & 3u;
-        const bool _cap_pure = !_ncap || (((capcnt_ >> 29) & 3u) == 0u && ((capcnt_ >> 20) & 3u) == 3u &&
-                                          (g_leap_cpu_read_bank_mask & (1u << _ndst)) == 0u &&
-                                          g_leap_prot_bank_hold[_ndst] == 0u);
-        if (_cap_pure) {
-          if (_ndm == 2u && _ncap && g_leap_scr_uses_vram[_hid] > 0u &&
-              g_leap_scr_vram_bank[_hid] == static_cast<int>(_ndst) &&
-              g_leap_scr_vram_bank[_vis] != static_cast<int>(_ndst)) {
-            g_leap_cull_d3d_phase_next = true;
-          } else if (_ndm == 1u && _nscr == _hid &&
-                     (!_ncap || g_leap_scr_vram_bank[_vis] != static_cast<int>(_ndst))) {
-            g_leap_cull_d3d_phase_next = true;
-          }
-        }
-      }
-      if (!skip_next_ && !g_leap_cull_d3d_phase_next) nds_.gpu3d.render_frame(); else { nds_.gpu3d.note_raster_skipped(); if (g_leap_cull_d3d_phase_next) ++g_leap_gx_cull_count; }"""
+                if (!skip_next_ && g_leap_cull_hidden_3d && (g_leap_dual_3d_latched || g_leap_dual_3d_guard > 0u || phase_period_ > 1) &&
+                    (screen_visible_[0] != screen_visible_[1]) && g_leap_prot_cap_hold == 0u && !run_fifo_) {
+                  const int _hid = screen_visible_[0] ? 1 : 0;
+                  const int _vis = 1 - _hid;
+                  const int _nscr = (nds_.io.powcnt1 & 0x8000u) ? 0 : 1;
+                  const u32 _ndm  = (engine[0].dispcnt() >> 16) & 3u;
+                  const bool _ncap = (capcnt_ & 0x80000000u) != 0u;
+                  const u32 _ndst = (capcnt_ >> 16) & 3u;
+                  const bool _cap_pure = !_ncap || (((capcnt_ >> 29) & 3u) == 0u && ((capcnt_ >> 20) & 3u) == 3u &&
+                                                    (g_leap_cpu_read_bank_mask & (1u << _ndst)) == 0u &&
+                                                    g_leap_prot_bank_hold[_ndst] == 0u);
+                  if (_cap_pure) {
+                    if (_ndm == 2u && _ncap && g_leap_scr_uses_vram[_hid] > 0u &&
+                        g_leap_scr_vram_bank[_hid] == static_cast<int>(_ndst) &&
+                        g_leap_scr_vram_bank[_vis] != static_cast<int>(_ndst)) {
+                      g_leap_cull_d3d_phase_next = true;
+                    } else if (_ndm == 1u && _nscr == _hid &&
+                               (!_ncap || g_leap_scr_vram_bank[_vis] != static_cast<int>(_ndst))) {
+                      g_leap_cull_d3d_phase_next = true;
+                    }
+                  }
+                }
+                if (!skip_next_ && !g_leap_cull_d3d_phase_next) nds_.gpu3d.render_frame(); else { nds_.gpu3d.note_raster_skipped(); if (g_leap_cull_d3d_phase_next) ++g_leap_gx_cull_count; }"""
           gpuc_txt, n_l215 = re.subn(
               r"if\s*\(\s*!skip_next_\s*\)\s*nds_\.gpu3d\.render_frame\(\);\s*else\s*nds_\.gpu3d\.note_raster_skipped\(\);",
               line215_cull,
@@ -3646,29 +3646,29 @@ jobs:
               r3d_txt, count=1
           )
           hy_blend_pass = """if (g_leap_3d_y_mode != 0u) {
-    for (s32 y = y0; y < y1; ++y) {
-      if (!leap_skip_3d_y(y)) continue;
-      ++g_leap_diag_hy_lines;
-      u32* __restrict__ cur = &dst[y * 256];
-      const s32 yp = (y > y0 && !leap_skip_3d_y(y - 1)) ? (y - 1) : ((y + 1 < y1 && !leap_skip_3d_y(y + 1)) ? (y + 1) : y);
-      const s32 yn = (y + 1 < y1 && !leap_skip_3d_y(y + 1)) ? (y + 1) : yp;
-      if (yn == yp) {
-        if (yp != y) std::memcpy(cur, &dst[yp * 256], 256 * sizeof(u32));
-        continue;
-      }
-      const u32* __restrict__ prv = &dst[yp * 256];
-      const u32* __restrict__ nxt = &dst[yn * 256];
-      for (u32 x = 0; x < 256u; ++x) {
-        const u32 p0 = prv[x], p1 = nxt[x];
-        if (p0 == p1) { cur[x] = p0; continue; }
-        const u32 a0 = p0 >> 24, a1 = p1 >> 24;
-        if (a0 == 0u) cur[x] = (p1 & 0x00FFFFFFu) | ((a1 >> 1) << 24);
-        else if (a1 == 0u) cur[x] = (p0 & 0x00FFFFFFu) | ((a0 >> 1) << 24);
-        else cur[x] = (p0 & p1) + (((p0 ^ p1) & 0xFEFEFEFEu) >> 1);
-      }
-    }
-  }
-  \1"""
+              for (s32 y = y0; y < y1; ++y) {
+                if (!leap_skip_3d_y(y)) continue;
+                ++g_leap_diag_hy_lines;
+                u32* __restrict__ cur = &dst[y * 256];
+                const s32 yp = (y > y0 && !leap_skip_3d_y(y - 1)) ? (y - 1) : ((y + 1 < y1 && !leap_skip_3d_y(y + 1)) ? (y + 1) : y);
+                const s32 yn = (y + 1 < y1 && !leap_skip_3d_y(y + 1)) ? (y + 1) : yp;
+                if (yn == yp) {
+                  if (yp != y) std::memcpy(cur, &dst[yp * 256], 256 * sizeof(u32));
+                  continue;
+                }
+                const u32* __restrict__ prv = &dst[yp * 256];
+                const u32* __restrict__ nxt = &dst[yn * 256];
+                for (u32 x = 0; x < 256u; ++x) {
+                  const u32 p0 = prv[x], p1 = nxt[x];
+                  if (p0 == p1) { cur[x] = p0; continue; }
+                  const u32 a0 = p0 >> 24, a1 = p1 >> 24;
+                  if (a0 == 0u) cur[x] = (p1 & 0x00FFFFFFu) | ((a1 >> 1) << 24);
+                  else if (a1 == 0u) cur[x] = (p0 & 0x00FFFFFFu) | ((a0 >> 1) << 24);
+                  else cur[x] = (p0 & p1) + (((p0 ^ p1) & 0xFEFEFEFEu) >> 1);
+                }
+              }
+            }
+            \1"""
           r3d_txt, n_hy_rb = re.subn(
               r"(prof::add_ns\(prof::R3D_SPANS,\s*spans_ns\);)",
               hy_blend_pass,
