@@ -79,7 +79,7 @@ jobs:
           firmware2_opt = "true"
           INFO_EOF
 
-      - name: Patch DSperate Core (Unified Step 41 V20 Permanent DISPCAP+POWCNT1 D3D Lock + Atomic Pair p2/p4/p6 Gate + Fast-47% Dynamic D3D + 6.5MB Frame-LRU TexCache)
+      - name: Patch DSperate Core (Unified Step 41 100%-Clock D3D Lock + L1-Hot 96p Half-Y + V20 MTX/ThumbIdle/256-Cut/GXPreempt + 6.5MB Frame-LRU TexCache)
         run: |
           python3 - << 'PYEOF'
           import os, re
@@ -472,7 +472,16 @@ jobs:
               out = static_cast<ds::u16>((nds.io.cpu_io[ci].ipc_sync & 0x4F00u) | ((nds.io.cpu_io[ci ^ 1].ipc_sync >> 8) & 0x000Fu));
               return true;
             }
-            if (addr == 0x04000184u && width_bytes == 2) { out = nds.io.ipc_fifo_cnt_read(cpu.which); return true; }
+            if (addr == 0x04000184u && width_bytes == 2) {
+              const auto& me = nds.io.cpu_io[ci]; const auto& ot = nds.io.cpu_io[ci ^ 1];
+              const ds::u32 held = (cpu.which == ds::Cpu::ARM9) ? nds.io.ipc9_pending_n : 0u;
+              ds::u16 v = static_cast<ds::u16>(me.ipc_fifo_cnt & 0xC404u);
+              if (me.fifo_out.empty() && !held) v |= 0x0001u;
+              if (me.fifo_out.count + held >= 16u) v |= 0x0002u;
+              if (ot.fifo_out.empty()) v |= 0x0100u;
+              if (ot.fifo_out.full())  v |= 0x0200u;
+              out = v; return true;
+            }
             if ((addr == 0x04000100u || addr == 0x04000104u || addr == 0x04000108u || addr == 0x0400010Cu) && width_bytes == 2) {
               out = nds.io.timer_value(cpu.which, static_cast<int>((addr - 0x04000100u) >> 2)); return true;
             }
@@ -4117,7 +4126,7 @@ jobs:
           )
           r3d_txt, n_hy_fpr = re.subn(
               r"(\bvoid\s+Renderer3D::final_pass_ref\s*\(\s*s32\s+y\s*\)\s*\{)",
-              r"\1\n  if (leap_skip_3d_y(y)) { line_touched_[y] = line_touched_[y - 1]; std::memcpy(&out_dst_[y * 256], &out_dst_[(y - 1) * 256], 256u * sizeof(u32)); ++g_leap_diag_hy_lines; return; }\n  if (((this->dispcnt_ & ~0x0010u) & 0xA0u) == 0u) { std::memcpy(&out_dst_[y * 256], &color_[row_of(y) + 1], 256 * sizeof(u32)); return; }",
+              r"\1\n  if (y > 0 && leap_skip_3d_y(y)) { line_touched_[y] = line_touched_[y - 1]; std::memcpy(&out_dst_[y * 256], &out_dst_[(y - 1) * 256], 256u * sizeof(u32)); ++g_leap_diag_hy_lines; return; }\n  if (((this->dispcnt_ & ~0x0010u) & 0xA0u) == 0u) { std::memcpy(&out_dst_[y * 256], &color_[row_of(y) + 1], 256 * sizeof(u32)); return; }",
               r3d_txt, count=1
           )
           r3d_txt, n_bdr1 = re.subn(
@@ -5450,7 +5459,7 @@ jobs:
             SkipMode eff_fs_mode       = manual_fs_mode;
             int      target_quantum    = manual_quantum;
 
-            // V40: V20 Permanent DISPCAP+POWCNT1 D3D Lock under Fast Timing + Dynamic 47% (15/32) Clock + Load/U9 Boost + p2/p4/p6 Pair Gate
+            // V41: 100%-Clock D3D Lock under Fast Timing + p2/p4 Pair Gate + V20 28% Single-3D Governor
             if (auto_gov_on) {
               apply_arm9_timing_mode(dual_3d_latched ? d3d_auto_timing : Arm9Timing::SuperTurbo, false);
               target_quantum = 4260;
