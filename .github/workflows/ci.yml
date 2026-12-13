@@ -1,4 +1,4 @@
-name: Unified Step 41 - Build DSperate LeapsterGS Core (100%-Clock D3D Lock + L1-Hot 96p Half-Y + V20 MTX/ThumbIdle/256-Cut/GXPreempt + 6.5MB Frame-LRU TexCache)
+name: Unified Step 42.1 - Build DSperate LeapsterGS Core (Native 192p + 100%-Clock D3D Lock + Direct GXPort/No-Flag Stubs + PC-Lit Fold + Exit-Flag Peek + No-Cut Sched)
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step41-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step42_1-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
     steps:
       - name: Clone Upstream DSperate & dsperate-lr
         run: |
-          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step41_audit.txt build_dsperate_step41.log dsperate_hot_sources.tar.gz
+          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step42_1_audit.txt build_dsperate_step42_1.log dsperate_hot_sources.tar.gz
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/beebono/DSperate.git dsperate_src
           git clone --depth 1 https://github.com/thwonp/dsperate-lr.git dsperate_lr_src
           {
@@ -24,7 +24,7 @@ jobs:
             git -C dsperate_src log -1 --format="%H (%ci) %s"
             echo -n "thwonp/dsperate-lr: "
             git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-          } > dsperate_step41_audit.txt
+          } > dsperate_step42_1_audit.txt
           python3 - << 'TAR_EOF'
           import os, tarfile
           skip_dirs = {".git", "dsp", "miniz", "crypto"}
@@ -49,7 +49,7 @@ jobs:
                   added += 1
           print(f"[HotSources] Packed {added} pristine upstream source/header files into dsperate_hot_sources.tar.gz")
           TAR_EOF
-          ls -lh dsperate_hot_sources.tar.gz >> dsperate_step41_audit.txt
+          ls -lh dsperate_hot_sources.tar.gz >> dsperate_step42_1_audit.txt
 
       - name: Generate dsperate_libretro.info
         run: |
@@ -65,7 +65,7 @@ jobs:
           database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
           license = "GPLv3+"
           permissions = "dynarec_optional"
-          display_version = "v4.2.0-leapstergs-unified-v41"
+          display_version = "v4.2.0-leapstergs-unified-v42.1"
           supports_no_game = "false"
           firmware_count = 3
           firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -79,12 +79,12 @@ jobs:
           firmware2_opt = "true"
           INFO_EOF
 
-      - name: Patch DSperate Core (Unified Step 41 100%-Clock D3D Lock + L1-Hot 96p Half-Y + V20 MTX/ThumbIdle/256-Cut/GXPreempt + 6.5MB Frame-LRU TexCache)
+      - name: Patch DSperate Core (Unified Step 42.1 Native 192p + 100%-Clock D3D Lock + Direct GXPort/No-Flag Stubs + PC-Lit Fold + Exit-Flag Peek + No-Cut Sched)
         run: |
           python3 - << 'PYEOF'
           import os, re
 
-          audit = open("dsperate_step41_audit.txt", "a", encoding="utf-8")
+          audit = open("dsperate_step42_1_audit.txt", "a", encoding="utf-8")
           def log_patch(msg):
               print(msg)
               audit.write(msg + "\n")
@@ -97,7 +97,7 @@ jobs:
                   p += 1
               return txt[open_brace_end:p - 1], p - 1
 
-          audit.write("\n=== UNIFIED STEP 41 LEAPSTERGS CORE PATCHES (100%-CLOCK D3D LOCK + L1-HOT 96P HALF-Y + V20 MTX/THUMBIDLE/256-CUT/GXPREEMPT + 6.5MB FRAME-LRU TEXCACHE) ===\n")
+          audit.write("\n=== UNIFIED STEP 42.1 LEAPSTERGS CORE PATCHES (NATIVE 192P + 100%-CLOCK D3D LOCK + DIRECT GXPORT/NO-FLAG STUBS + PC-LIT FOLD + EXIT-FLAG PEEK + NO-CUT SCHED) ===\n")
 
           # 1. CMake toolchain & GCC-8 flag cleanups
           for root, _, files in os.walk("dsperate_src"):
@@ -591,15 +591,20 @@ jobs:
           open(idl_path, "w", encoding="utf-8").write(idl_txt)
           log_patch("[V41-IdleLoop] Restored V20 16-bit Thumb poll skipper + SMC-gen checksum cache + MMIO pre-filter")
 
-          # 4. Fused Stackless A32 branch_indirect -> dispatch_r12 & Direct slow_load/slow_store + Fused slow_store_poll in jit_internal.h / a32/stubs.cpp
+          # 4. Direct GXPort + Flag-Free (_nf) Stubs + Fused Stackless A32 branch_indirect -> dispatch_r12 in jit_internal.h / a32/stubs.cpp
           jih_path = "dsperate_src/src/core/cpu/jit/jit_internal.h"
           jih_txt = open(jih_path, "r", encoding="utf-8").read()
           jih_txt, n_jih = re.subn(
               r"(u8\*\s+slow_store\[3\]\s*=\s*\{\};[^\n]*)",
-              r"\1\n  u8* slow_store_poll[3] = {}; // r0 = cost, r1 = addr, r2 = val, [lr] = next_key",
+              r"\1\n  u8* slow_load_nf[3] = {};\n  u8* slow_store_nf[3] = {};\n  u8* slow_store_poll[3] = {};\n  u8* slow_store_poll_nf[3] = {};\n  u8* gx_port_store = nullptr;\n  u8* gx_port_store_nf = nullptr;",
               jih_txt, count=1
           )
-          assert n_jih == 1
+          jih_txt, n_jih2 = re.subn(
+              r"(void\s+jit_h_st32\s*\(\s*CpuContext\*\s+cpu\s*,\s*u32\s+addr\s*,\s*u32\s+v\s*\)\s*;)",
+              r"\1\nvoid        jit_h_gx_port32(CpuContext* cpu, u32 addr, u32 v);",
+              jih_txt, count=1
+          )
+          assert n_jih == 1 and n_jih2 == 1
           open(jih_path, "w", encoding="utf-8").write(jih_txt)
 
           sp = "dsperate_src/src/core/cpu/jit/a32/stubs.cpp"
@@ -633,6 +638,17 @@ jobs:
               "      e.msr_apsr_nzcvq(3);\n"
               "      e.pop(M(0) | M(1) | M(2) | M(3) | M(R_FN) | M(R_PC));\n"
               "    }\n"
+              "    for (int k = 0; k < 6; ++k) {\n"
+              "      (k < 3 ? rt.slow_load_nf[k] : rt.slow_store_nf[k - 3]) = e.cur();\n"
+              "      e.push(M(0) | M(1) | M(2) | M(3) | M(R_FN) | M(R_LR));\n"
+              "      emit_store_budget(e, 3);\n"
+              "      e.mov(0, R_CTX);\n"
+              "      e.mov_ptr(R_FN, k < 3 ? lds[k] : sts[k - 3]);\n"
+              "      e.blx(R_FN);\n"
+              "      emit_load_budget(e);\n"
+              "      if (k < 3) e.str(0, R_SP, 0);\n"
+              "      e.pop(M(0) | M(1) | M(2) | M(3) | M(R_FN) | M(R_PC));\n"
+              "    }\n"
               "    for (int k = 0; k < 3; ++k) {\n"
               "      rt.slow_store_poll[k] = e.cur();\n"
               "      e.push(M(0) | M(1) | M(2) | M(3) | M(R_FN) | M(R_LR));\n"
@@ -662,9 +678,51 @@ jobs:
               "      e.msr_apsr_nzcvq(3);\n"
               "      e.dp_imm(ADD, false, R_SP, R_SP, 32);\n"
               "      e.b(rt.exit_key);\n"
-              "    }"
+              "    }\n"
+              "    for (int k = 0; k < 3; ++k) {\n"
+              "      rt.slow_store_poll_nf[k] = e.cur();\n"
+              "      e.push(M(0) | M(1) | M(2) | M(3) | M(R_FN) | M(R_LR));\n"
+              "      emit_store_budget(e, 3);\n"
+              "      e.mov(0, R_CTX);\n"
+              "      e.mov_ptr(R_FN, sts[k]);\n"
+              "      e.blx(R_FN);\n"
+              "      emit_load_budget(e);\n"
+              "      e.ldr(2, R_SP, 0);\n"
+              "      e.sub_reg(R_BUDGET, R_BUDGET, 2);\n"
+              "      std::vector<size_t> leave;\n"
+              "      emit_poll(e, leave);\n"
+              "      e.ldr(R_LR, R_SP, 20);\n"
+              "      e.dp_imm(ADD, false, R_LR, R_LR, 4);\n"
+              "      e.str(R_LR, R_SP, 20);\n"
+              "      e.pop(M(0) | M(1) | M(2) | M(3) | M(R_FN) | M(R_PC));\n"
+              "      for (size_t f : leave) e.bind(f);\n"
+              "      e.ldr(R_LR, R_SP, 20);\n"
+              "      e.ldr(0, R_LR, 0);\n"
+              "      e.dp_imm(ADD, false, R_SP, R_SP, 24);\n"
+              "      e.b(rt.exit_key);\n"
+              "    }\n"
+              "    rt.gx_port_store = e.cur();\n"
+              "    e.push(M(0) | M(1) | M(2) | M(3) | M(R_FN) | M(R_LR));\n"
+              "    e.mrs_apsr(3);\n"
+              "    e.push(M(2) | M(3));\n"
+              "    emit_store_budget(e, 3);\n"
+              "    e.mov(0, R_CTX);\n"
+              "    e.mov_ptr(R_FN, reinterpret_cast<const void*>(&jit_h_gx_port32));\n"
+              "    e.blx(R_FN);\n"
+              "    emit_load_budget(e);\n"
+              "    e.pop(M(2) | M(3));\n"
+              "    e.msr_apsr_nzcvq(3);\n"
+              "    e.pop(M(0) | M(1) | M(2) | M(3) | M(R_FN) | M(R_PC));\n"
+              "    rt.gx_port_store_nf = e.cur();\n"
+              "    e.push(M(0) | M(1) | M(2) | M(3) | M(R_FN) | M(R_LR));\n"
+              "    emit_store_budget(e, 3);\n"
+              "    e.mov(0, R_CTX);\n"
+              "    e.mov_ptr(R_FN, reinterpret_cast<const void*>(&jit_h_gx_port32));\n"
+              "    e.blx(R_FN);\n"
+              "    emit_load_budget(e);\n"
+              "    e.pop(M(0) | M(1) | M(2) | M(3) | M(R_FN) | M(R_PC));"
           )
-          st, n_sl = re.subn(sl_pat, sl_rep, st, count=1)
+          st, n_sl = re.subn(sl_pat, lambda _: sl_rep, st, count=1)
           st, n_dr12 = re.subn(
               r"(jc\.dispatch\s*=\s*e\.cur\(\);\s*e\.mrs_apsr\(R_FN\);)",
               r"\1\n    const u8* const dispatch_r12 = e.cur();",
@@ -706,7 +764,7 @@ jobs:
               "    e.dp_imm(ADD, false, R_SP, R_SP, 8);\n"
               "    e.b(dispatch_r12);"
           )
-          st, n_bi = re.subn(bi_pat, bi_rep, st, count=1)
+          st, n_bi = re.subn(bi_pat, lambda _: bi_rep, st, count=1)
           st, n_bip = re.subn(
               r"e\.mov\(0, 2\);\s*unpark_flags\(\);\s*e\.b\(jc\.dispatch\);",
               "e.mov(0, 2); e.ldr(R_FN, R_SP, 0); e.dp_imm(ADD, false, R_SP, R_SP, 8); e.b(dispatch_r12);",
@@ -714,87 +772,651 @@ jobs:
           )
           assert n_sl == 1 and n_dr12 == 1 and n_cpsr == 1 and n_bi == 1 and n_bip == 1
           open(sp, "w", encoding="utf-8").write(st)
-          log_patch("[V35-Stubs] Fused stackless branch_indirect -> dispatch_r12 + direct slow_load/store + fused slow_store_poll[3]")
+          log_patch("[V42-Stubs] Added flag-free (_nf) load/store/poll stubs + zero-poll gx_port_store(_nf) + stackless branch_indirect")
 
-          # 4b. Fused Cold Fast-Timing Store+Charge+Poll Call & Expanded RegCache Scratch Reload Elision in a32/translate.cpp
+          # 4b. PC-Literal Constant Folding + Known-Const Prop + Static/2-Cycle MMIO Bypass + Exit Flag Lookahead + Aligned Ld32 in a32/translate.cpp
           tr_path = "dsperate_src/src/core/cpu/jit/a32/translate.cpp"
           tr_txt = open(tr_path, "r", encoding="utf-8").read()
-          tr_txt, n_tr1 = re.subn(
-              r"(void\s+reload\s*\(\s*\)\s*\{\s*for\s*\(u32\s+s\s*=\s*0;\s*s\s*<\s*NSLOT;\s*\+\+s\)\s*if\s*\(slots_\[s\]\.guest\s*!=\s*NONE\)\s*cur_->ldr\(HOST\[s\],\s*R_CTX,\s*off_reg\(slots_\[s\]\.guest\)\);\s*\})",
-              r"\1\n  void reload_except(u32 keep_mask) { for (u32 s = 0; s < NSLOT; ++s) if (slots_[s].guest != NONE && !(keep_mask & (1u << HOST[s]))) cur_->ldr(HOST[s], R_CTX, off_reg(slots_[s].guest)); }",
+
+          tr_txt, n_rc_st = re.subn(
+              r"(struct\s+State\s*\{\s*Slot\s+slots\[NSLOT\];\s*\};)",
+              "struct State { Slot slots[NSLOT]; u32 known_mask = 0; u32 known_val[15] = {}; };",
               tr_txt, count=1
           )
-          tr_old_call = (
-              r"call_stub\(load \? rt\(\)\.slow_load\[size_index\(m\)\] : rt\(\)\.slow_store\[size_index\(m\)\]\);\s*"
-              r"if\s*\(load\)\s*\{\s*"
-              r"emit_load_post\(m, 0, 1, 2\);\s*"
-              r"if\s*\(hdst != 0xFF\)\s*e\(\)\.push\(0x3\);[^\n]*\n\s*"
-              r"else if\s*\(const u32 h = pinned_host\(rd\); h != 0xFF\)\s*e\(\)\.mov\(h, 0\);\s*else\s*e\(\)\.str\(0, R_CTX, off_reg\(rd\)\);\s*"
-              r"\}\s*"
-              r"if\s*\(ftime\)\s*charge_now\(charge_as_ >= 0 \? static_cast<u32>\(charge_as_\) : fast_cost\(1\)\);\s*"
-              r"else if\s*\(!const_cost\)\s*\{\s*"
-              r"if\s*\(a9_\)\s*\{\s*emit_data_cost\(1, 2, 3, word, false, !load\);\s*emit_charge\(2, 1, 3, SCRATCH4, cdi\);\s*\}\s*"
-              r"else\s*\{\s*emit_cost7\(1, 2, 3, slot7\);\s*e\(\)\.sub_reg\(R_BUDGET, R_BUDGET, 2\);\s*\}\s*"
-              r"\}\s*"
-              r"if\s*\(hdst == 0xFF\)\s*\{\s*"
-              r"call_stub\(rt\(\)\.poll\);\s*"
-              r"e\(\)\.word\(make_key\(pc_ \+ step\(\), thumb_\)\);\s*"
-              r"\}"
+          tr_txt, n_rc_wr = re.subn(
+              r"(u32\s+write\s*\(\s*u32\s+g\s*,\s*bool\s+keep_old\s*\)\s*\{\s*assert\(g\s*<\s*15\);)",
+              r"\1\n    known_mask_ &= ~(1u << g);",
+              tr_txt, count=1
           )
-          tr_new_call = (
-              "if (!load && ftime && hdst == 0xFF) {\n"
-              "      const u32 _fc = charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1);\n"
-              "      e().mov_imm(0, _fc);\n"
-              "      call_stub(rt().slow_store_poll[size_index(m)]);\n"
-              "      e().word(make_key(pc_ + step(), thumb_));\n"
-              "    } else {\n"
-              "      call_stub(load ? rt().slow_load[size_index(m)] : rt().slow_store[size_index(m)]);\n"
-              "      if (load) {\n"
-              "        emit_load_post(m, 0, 1, 2);\n"
-              "        if (hdst != 0xFF) e().push(0x3);\n"
-              "        else if (const u32 h = pinned_host(rd); h != 0xFF) e().mov(h, 0); else e().str(0, R_CTX, off_reg(rd));\n"
-              "      }\n"
-              "      if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));\n"
-              "      else if (!const_cost) {\n"
-              "        if (a9_) { emit_data_cost(1, 2, 3, word, false, !load); emit_charge(2, 1, 3, SCRATCH4, cdi); }\n"
-              "        else { emit_cost7(1, 2, 3, slot7); e().sub_reg(R_BUDGET, R_BUDGET, 2); }\n"
-              "      }\n"
-              "      if (hdst == 0xFF) {\n"
-              "        call_stub(rt().poll);\n"
-              "        e().word(make_key(pc_ + step(), thumb_));\n"
-              "      }\n"
-              "    }"
+          tr_txt, n_rc_rl = re.subn(
+              r"(void\s+reload\s*\(\s*\)\s*\{\s*for\s*\(u32\s+s\s*=\s*0;\s*s\s*<\s*NSLOT;\s*\+\+s\)\s*if\s*\(slots_\[s\]\.guest\s*!=\s*NONE\)\s*cur_->ldr\(HOST\[s\],\s*R_CTX,\s*off_reg\(slots_\[s\]\.guest\)\);\s*\})",
+              r"\1\n  void reload_except(u32 keep_mask) { for (u32 s = 0; s < NSLOT; ++s) if (slots_[s].guest != NONE && !(keep_mask & (1u << HOST[s]))) cur_->ldr(HOST[s], R_CTX, off_reg(slots_[s].guest)); }\n"
+              r"  void set_known(u32 g, u32 v) { if (g < 15) { known_val_[g] = v; known_mask_ |= (1u << g); } }\n"
+              r"  void clear_known(u32 g) { if (g < 15) known_mask_ &= ~(1u << g); }\n"
+              r"  void clear_all_known() { known_mask_ = 0; }\n"
+              r"  bool get_known(u32 g, u32& out) const { if (g < 15 && (known_mask_ & (1u << g))) { out = known_val_[g]; return true; } return false; }\n"
+              r"  bool host_live(u32 h) const { const int s = slot_of(h); return s >= 0 && slots_[s].guest != NONE; }",
+              tr_txt, count=1
           )
-          tr_txt, n_trc = re.subn(tr_old_call, tr_new_call, tr_txt, count=1)
-          tr_old_end = (
-              r"cache_\.restore\(s1\);\s*"
-              r"cache_\.reload\(\);\s*"
-              r"if\s*\(hdst\s*!=\s*0xFF\)"
+          tr_txt, n_rc_fl = re.subn(
+              r"(void\s+flush\s*\(\s*\)\s*\{)",
+              r"\1\n    known_mask_ = 0;",
+              tr_txt, count=1
           )
-          tr_new_end = (
-              "cache_.restore(s1);\n"
-              "    if (ftime && hdst == 0xFF) {\n"
-              "      u32 _keep = 0u;\n"
-              "      const u32 _phd = load ? pinned_host(rd) : 0xFFu;\n"
-              "      for (u32 _s = 0; _s < RegCache::NSLOT; ++_s) {\n"
-              "        const u32 _h = RegCache::HOST[_s], _g = s1.slots[_s].guest;\n"
-              "        if (_g != RegCache::NONE && _g == s0.slots[_s].guest && !(load && (_g == rd || _h == _phd))) {\n"
-              "          if ((_h >= 4u && _h <= 11u && _h != SCRATCH1 && _h != SCRATCH2 && _h != SCRATCH3) || _h == SCRATCH4) _keep |= (1u << _h);\n"
-              "          else if (!load) {\n"
-              "            if ((_h == SCRATCH1 && a == 1) || (_h == SCRATCH2 && data == 2) || (_h == SCRATCH3 && !(a == 2 && data == 1))) _keep |= (1u << _h);\n"
-              "          }\n"
-              "        }\n"
+          tr_txt, n_rc_sv = re.subn(
+              r"State\s+save\(\)\s*const\s*\{\s*State\s+st;\s*for\s*\(u32\s+s\s*=\s*0;\s*s\s*<\s*NSLOT;\s*\+\+s\)\s*st\.slots\[s\]\s*=\s*slots_\[s\];\s*return\s+st;\s*\}",
+              "State save() const { State st; for (u32 s = 0; s < NSLOT; ++s) st.slots[s] = slots_[s]; st.known_mask = known_mask_; std::memcpy(st.known_val, known_val_, sizeof known_val_); return st; }",
+              tr_txt, count=1
+          )
+          tr_txt, n_rc_rs = re.subn(
+              r"void\s+restore\(const\s+State&\s+st\)\s*\{\s*for\s*\(u32\s+s\s*=\s*0;\s*s\s*<\s*NSLOT;\s*\+\+s\)\s*slots_\[s\]\s*=\s*st\.slots\[s\];\s*locked_\s*=\s*0;\s*\}",
+              "void restore(const State& st) { for (u32 s = 0; s < NSLOT; ++s) slots_[s] = st.slots[s]; locked_ = 0; known_mask_ = st.known_mask; std::memcpy(known_val_, st.known_val, sizeof known_val_); }",
+              tr_txt, count=1
+          )
+          tr_txt, n_rc_mem = re.subn(
+              r"(u32\s+tick_\s*=\s*0,\s*locked_\s*=\s*0;)",
+              r"\1\n  u32 known_mask_ = 0;\n  u32 known_val_[15] = {};",
+              tr_txt, count=1
+          )
+          assert n_rc_st == 1 and n_rc_wr == 1 and n_rc_rl == 1 and n_rc_fl == 1 and n_rc_sv == 1 and n_rc_rs == 1 and n_rc_mem == 1
+
+          tr_helpers = '''  u32  block_start_ = 0, block_end_ = 0;
+  bool span_active_ = false, can_fold_span_ = false;
+  u32  cur_span_lo_ = 0, cur_span_hi_ = 0;
+  bool ea_known_ = false;
+  u32  ea_addr_ = 0;
+  bool ea_aligned32_ = false;
+
+  bool try_extend_span(u32 lo, u32 hi) {
+    if (!can_fold_span_ || lo > hi || block_end_ <= block_start_) return false;
+    const u32 b_lo = block_start_, b_hi = block_end_ - 1u;
+    const u32 c_lo = std::min(span_active_ ? cur_span_lo_ : b_lo, std::min(b_lo, lo));
+    const u32 c_hi = std::max(span_active_ ? cur_span_hi_ : b_hi, std::max(b_hi, hi));
+    if (((c_hi >> mem::PAGE_SHIFT) - (c_lo >> mem::PAGE_SHIFT)) > 1u) return false;
+    const bool same_pages = ((c_lo >> mem::PAGE_SHIFT) == (b_lo >> mem::PAGE_SHIFT)) &&
+                            ((c_hi >> mem::PAGE_SHIFT) == (b_hi >> mem::PAGE_SHIFT));
+    const bool adj_main_ram = ((b_lo >> 24) == 0x02u) && ((c_lo >> 24) == 0x02u) &&
+                              (((c_lo ^ c_hi) & 0x00C00000u) == 0u);
+    if (!same_pages && !adj_main_ram) return false;
+    const u8* p0 = cpu_.page_table.read_ptr(c_lo);
+    const u8* p1 = cpu_.page_table.read_ptr(c_hi);
+    if (!p0 || !p1 || p1 < p0) return false;
+    span_active_ = true;
+    cur_span_lo_ = c_lo;
+    cur_span_hi_ = c_hi;
+    return true;
+  }
+
+  bool try_fold_pc_literal(u32 addr, u32& val_out) {
+    if (!can_fold_span_ || (addr & 3u) != 0u || (!a9_ && !g_fast_timing)) return false;
+    if (((addr ^ (addr + 3u)) >> mem::PAGE_SHIFT) != 0u) return false;
+    const u8* p = cpu_.page_table.read_ptr(addr);
+    if (!p || !try_extend_span(addr, addr + 3u)) return false;
+    std::memcpy(&val_out, p, 4);
+    return true;
+  }
+
+  u32 peek_target_live(u32 target_pc, bool target_thumb) {
+    if (!can_fold_span_) return F_ALL;
+    u32 must_read = 0u, killed = 0u;
+    u32 a = target_pc;
+    const u32 stp = target_thumb ? 2u : 4u;
+    u32 prev_raw = 0u;
+    for (u32 k = 0; k < 10u; ++k, a += stp) {
+      if (((a ^ (a + stp - 1u)) >> mem::PAGE_SHIFT) != 0u) break;
+      const u8* p = cpu_.page_table.read_ptr(a);
+      if (!p || !try_extend_span(a, a + stp - 1u)) break;
+      u32 raw = 0u;
+      if (target_thumb) { u16 v; std::memcpy(&v, p, 2); raw = v; }
+      else std::memcpy(&raw, p, 4);
+      const bool paired = target_thumb && k > 0u && arm::decode_thumb(static_cast<u16>(prev_raw)) == TOp::BlPrefix;
+      const bool fb = (target_thumb ? thumb_needs_fallback(static_cast<u16>(raw), a9_, paired) : arm_needs_fallback(raw, a9_)) || (!a9_ && !g_fast_timing);
+      const FlagUse u = fb ? FlagUse{F_ALL, 0}
+                      : target_thumb ? thumb_flag_use(static_cast<u16>(raw), a9_, paired) : arm_flag_use(raw, a9_);
+      must_read |= (u.reads & ~killed);
+      killed |= u.writes;
+      if ((must_read | killed) == F_ALL) break;
+      prev_raw = raw;
+      if (target_thumb ? shape::thumb_ends_block(static_cast<u16>(raw)) : shape::arm_ends_block(raw, a9_)) break;
+    }
+    return must_read | (F_ALL & ~killed);
+  }
+
+  u32 compute_exit_live(u32 fallthrough_addr) {
+    if (!can_fold_span_ || instrs_.empty()) return F_ALL;
+    const Instr& last = instrs_.back();
+    if (last.fallback) return F_ALL;
+    if (thumb_) {
+      const u16 ir = static_cast<u16>(last.raw);
+      const TOp op = arm::decode_thumb(ir);
+      if (!shape::thumb_ends_block(ir)) return peek_target_live(fallthrough_addr, true);
+      if (op == TOp::B) {
+        const s32 off = static_cast<s32>(static_cast<u32>(ir) << 21) >> 20;
+        return peek_target_live(last.addr + 4u + static_cast<u32>(off), true);
+      }
+      if (op == TOp::BCond) {
+        const s32 off = static_cast<s8>(ir & 0xFFu) * 2;
+        return peek_target_live(last.addr + 4u + static_cast<u32>(off), true) |
+               peek_target_live(last.addr + 2u, true);
+      }
+      if ((op == TOp::BlSuffix || op == TOp::BlxSuffix) && instrs_.size() >= 2u) {
+        const Instr& prv = instrs_[instrs_.size() - 2u];
+        if (arm::decode_thumb(static_cast<u16>(prv.raw)) == TOp::BlPrefix) {
+          const s32 poff = static_cast<s32>(static_cast<u32>(prv.raw) << 21) >> 9;
+          const u32 tgt = prv.addr + 4u + static_cast<u32>(poff) + ((ir & 0x7FFu) << 1);
+          const bool blx = (op == TOp::BlxSuffix);
+          return peek_target_live(blx ? (tgt & ~3u) : (tgt & ~1u), !blx);
+        }
+      }
+      return F_ALL;
+    }
+    const u32 ir = last.raw, cond = ir >> 28;
+    if (!shape::arm_ends_block(ir, a9_)) return peek_target_live(fallthrough_addr, false);
+    if (cond == 0xFu && ((ir >> 25) & 7u) == 5u && a9_) {
+      s32 off = static_cast<s32>(ir << 8) >> 6;
+      off |= (ir >> 23) & 2;
+      return peek_target_live((last.addr + 8u + static_cast<u32>(off)) & ~1u, true);
+    }
+    if (cond < 0xFu) {
+      const AOp op = arm::decode_arm(ir);
+      if (op == AOp::B || op == AOp::Bl) {
+        const s32 off = static_cast<s32>(ir << 8) >> 6;
+        const u32 t_live = peek_target_live(last.addr + 8u + static_cast<u32>(off), false);
+        return (cond == 0xEu) ? t_live : (t_live | peek_target_live(last.addr + 4u, false));
+      }
+    }
+    return F_ALL;
+  }'''
+
+          tr_txt, n_th = re.subn(
+              r"(int\s+charge_as_\s*=\s*-1;[^\n]*)",
+              lambda m: m.group(1) + "\n" + tr_helpers,
+              tr_txt, count=1
+          )
+          assert n_th == 1
+
+          tr_txt, n_fmcw = re.subn(
+              r"(void\s+fm_cold_walk\s*\(\s*u32\s+a\s*,\s*u32\s+en\s*,\s*size_t\s+patch\s*,\s*bool\s+store\s*,\s*size_t\s+fail_to\s*\)\s*\{\s*assert\(in_cold\(\)\);\s*const\s+u32\s+resume\s*=\s*static_cast<u32>\(cold_\.size\(\)\);\s*if\s*\(live_\)\s*e\(\)\.mrs_apsr\(R_LR\);)",
+              r"\1\n    std::vector<size_t> mmio_f;\n    e().eor_imm(en, a, 0x04000000u);\n    e().cmp_imm(en, store ? 0x02000000u : 0x01000000u);\n    mmio_f.push_back(e().b_fwd(CC));",
+              tr_txt, count=1
+          )
+          tr_txt, n_fmcw2 = re.subn(
+              r"(for\s*\(size_t\s+s\s*:\s*f\)\s*cold_\.bind\(s\);)",
+              r"\1\n    for (size_t s : mmio_f) cold_.bind(s);",
+              tr_txt, count=1
+          )
+          assert n_fmcw == 1 and n_fmcw2 == 1
+
+          tr_txt, n_elp = re.subn(
+              r"case\s+Mem::Ld32:\s*e\(\)\.lsl_imm\(tmp,\s*addr,\s*3\);\s*e\(\)\.ror_reg\(v,\s*v,\s*tmp\);\s*break;",
+              "case Mem::Ld32: if (!ea_aligned32_) { e().lsl_imm(tmp, addr, 3); e().ror_reg(v, v, tmp); } break;",
+              tr_txt, count=1
+          )
+          assert n_elp == 1
+
+          m_es = re.search(r"void\s+emit_single\s*\(\s*Mem\s+m\s*,[^)]*\)\s*\{", tr_txt)
+          assert m_es
+          _, es_close = span_block(tr_txt, m_es.end())
+          new_emit_single = '''void emit_single(Mem m, u32 a, u32 data, u32 rd, bool cdi, int const_nd = -1, u32 hdst = 0xFF) {
+    struct _EaReset { bool& k; bool& al; ~_EaReset() { k = false; al = false; } } _ear{ea_known_, ea_aligned32_};
+    const bool load = is_load(m), word = is_word(m);
+    const bool ftime = g_fast_timing;
+    const bool const_cost = const_nd >= 0 && !ftime;
+    if (const_cost) add_pending(const_charge(static_cast<u32>(const_nd)));
+    flush_pending();
+    const int slot7 = (const_cost || ftime) ? -1 : cost7_slot(cdi, word);
+    assert(a9_ || const_cost || ftime || slot7 >= 0);
+    const bool nf = (live_ == 0u);
+    const u32 sz = size_index(m);
+
+    if (ea_known_ && a9_ && m == Mem::St32 && hdst == 0xFF && (ea_addr_ - 0x04000400u) < 0x1CCu) {
+      const bool save_r12 = cache_.host_live(1) || cache_.host_live(2);
+      if (save_r12) e().push((1u << 1) | (1u << 2));
+      if (a == 2 && data == 1) {
+        e().mov(R_LR, 1); e().mov(1, 2); e().mov(2, R_LR);
+      } else {
+        emit_slow_args(a, data);
+      }
+      call_stub(nf ? rt().gx_port_store_nf : rt().gx_port_store);
+      if (save_r12) e().pop((1u << 1) | (1u << 2));
+      if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
+      else if (!const_cost) {
+        note_dep(ea_addr_, mem::Timing::RETIME_DATA);
+        charge_now(const_charge(cpu_.timing9[ea_addr_ >> 12][6]));
+      }
+      return;
+    }
+
+    const u32 known_rgn = ea_known_ ? (ea_addr_ >> 24) : 0u;
+    if (ea_known_ && (known_rgn == 0x04u || (!load && (known_rgn == 0x05u || known_rgn == 0x07u)))) {
+      const RegCache::State s0 = cache_.save();
+      cache_.writeback();
+      u32 d_unused = 0;
+      if (load && hdst == 0xFF) d_unused = cache_.write(rd, false);
+      (void)d_unused;
+      const RegCache::State s1 = cache_.save();
+      emit_slow_args(a, load ? 0xFF : data);
+      if (load && !a9_) {
+        e().mov_imm(SCRATCH3, pc_ + (thumb_ ? 4 : 8));
+        e().str(SCRATCH3, R_CTX, off_reg(15));
+      }
+      if (!load && ftime && hdst == 0xFF) {
+        const u32 _fc = charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1);
+        e().mov_imm(0, _fc);
+        call_stub(nf ? rt().slow_store_poll_nf[sz] : rt().slow_store_poll[sz]);
+        e().word(make_key(pc_ + step(), thumb_));
+      } else {
+        call_stub(load ? (nf ? rt().slow_load_nf[sz] : rt().slow_load[sz])
+                       : (nf ? rt().slow_store_nf[sz] : rt().slow_store[sz]));
+        if (load) {
+          emit_load_post(m, 0, 1, 2);
+          if (hdst != 0xFF) e().push(0x3);
+          else if (const u32 h = pinned_host(rd); h != 0xFF) e().mov(h, 0); else e().str(0, R_CTX, off_reg(rd));
+        }
+        if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
+        else if (!const_cost) {
+          if (a9_) { emit_data_cost(1, 2, 3, word, false, !load); emit_charge(2, 1, 3, SCRATCH4, cdi); }
+          else { emit_cost7(1, 2, 3, slot7); e().sub_reg(R_BUDGET, R_BUDGET, 2); }
+        }
+        if (hdst == 0xFF) {
+          call_stub(rt().poll);
+          e().word(make_key(pc_ + step(), thumb_));
+        }
+      }
+      cache_.restore(s1);
+      if (ftime && hdst == 0xFF) {
+        u32 _keep = 0u;
+        const u32 _phd = load ? pinned_host(rd) : 0xFFu;
+        for (u32 _s = 0; _s < RegCache::NSLOT; ++_s) {
+          const u32 _h = RegCache::HOST[_s], _g = s1.slots[_s].guest;
+          if (_g != RegCache::NONE && _g == s0.slots[_s].guest && !(load && (_g == rd || _h == _phd))) {
+            if ((_h >= 4u && _h <= 11u && _h != SCRATCH1 && _h != SCRATCH2 && _h != SCRATCH3) || _h == SCRATCH4) _keep |= (1u << _h);
+            else if (!load) {
+              if ((_h == SCRATCH1 && a == 1) || (_h == SCRATCH2 && data == 2) || (_h == SCRATCH3 && !(a == 2 && data == 1))) _keep |= (1u << _h);
+            }
+          }
+        }
+        cache_.reload_except(_keep);
+      } else {
+        cache_.reload();
+      }
+      if (hdst != 0xFF) { e().pop(1u << hdst); e().pop(1u << a); }
+      return;
+    }
+
+    const bool fast = fm_fast();
+    const u32 f = fast ? 0xFFu : flags_begin();
+    const u32 en = cache_.temp();
+    const RegCache::State s0 = cache_.save();
+    std::vector<size_t> fail;
+    size_t patch = 0;
+    if (fast) patch = fm_region(a, en);
+    else {
+      e().eor_imm(en, a, 0x04000000u);
+      e().cmp_imm(en, !load ? 0x02000000u : 0x01000000u);
+      fail.push_back(e().b_fwd(CC));
+      emit_entry_load(a, en);
+      if (!load) { e().tst_imm(en, 0xC0000000u); fail.push_back(e().b_fwd(NE)); }
+      e().dp_reg(MOV, true, en, 0, en, LSL, 2);
+      fail.push_back(e().b_fwd(EQ));
+      flags_end(f);
+    }
+    e().add_reg(en, en, a);
+    u32 d = 0;
+    if (load) d = hdst != 0xFF ? hdst : cache_.write(rd, false);
+    auto site = [&] { if (fast) fm_fault_here(); };
+    switch (m) {
+    case Mem::Ld32:
+      if (!ea_aligned32_) e().and_imm(en, en, ~3u);
+      site();
+      e().ldr(d, en, 0);
+      if (!ea_aligned32_) { e().lsl_imm(en, a, 3); e().ror_reg(d, d, en); }
+      break;
+    case Mem::Ld16:
+      e().and_imm(en, en, ~1u); site(); e().ldrh(d, en, 0);
+      if (!a9_) { e().and_imm(en, a, 1); e().lsl_imm(en, en, 3); e().ror_reg(d, d, en); }
+      break;
+    case Mem::Ld8:  site(); e().ldrb(d, en, 0); break;
+    case Mem::Ld8S: site(); e().ldrsb(d, en, 0); break;
+    case Mem::Ld16S:
+      e().and_imm(en, en, ~1u); site(); e().ldrsh(d, en, 0);
+      if (!a9_) { e().and_imm(en, a, 1); e().lsl_imm(en, en, 3); e().asr_reg(d, d, en); }
+      break;
+    case Mem::St32: e().and_imm(en, en, ~3u); site(); e().str(data, en, 0); break;
+    case Mem::St16: e().and_imm(en, en, ~1u); site(); e().strh(data, en, 0); break;
+    case Mem::St8:  site(); e().strb(data, en, 0); break;
+    }
+    if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
+    else if (!const_cost) {
+      const u32 c = cache_.temp();
+      if (a9_) { emit_data_cost(a, c, en, word, false, !load); emit_charge(c, a, en, en, cdi); }
+      else { emit_cost7(a, c, en, slot7); e().sub_reg(R_BUDGET, R_BUDGET, c); }
+      cache_.release(c);
+    }
+    cache_.release(en);
+    const size_t join = hot_.size();
+    const RegCache::State s1 = cache_.save();
+    if (fast) {
+      cold_begin({});
+      fm_cold_walk(a, en, patch, !load, ~size_t{0});
+      cur_ = &hot_;
+    }
+    cold_begin(fail);
+    if (f != 0xFF) e().msr_apsr_nzcvq(f);
+    cache_.restore(s0);
+    cache_.writeback();
+    emit_slow_args(a, load ? 0xFF : data);
+    if (load && !a9_) {
+      e().mov_imm(SCRATCH3, pc_ + (thumb_ ? 4 : 8));
+      e().str(SCRATCH3, R_CTX, off_reg(15));
+    }
+    if (!load && ftime && hdst == 0xFF) {
+      const u32 _fc = charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1);
+      e().mov_imm(0, _fc);
+      call_stub(nf ? rt().slow_store_poll_nf[sz] : rt().slow_store_poll[sz]);
+      e().word(make_key(pc_ + step(), thumb_));
+    } else {
+      call_stub(load ? (nf ? rt().slow_load_nf[sz] : rt().slow_load[sz])
+                     : (nf ? rt().slow_store_nf[sz] : rt().slow_store[sz]));
+      if (load) {
+        emit_load_post(m, 0, 1, 2);
+        if (hdst != 0xFF) e().push(0x3);
+        else if (const u32 h = pinned_host(rd); h != 0xFF) e().mov(h, 0); else e().str(0, R_CTX, off_reg(rd));
+      }
+      if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
+      else if (!const_cost) {
+        if (a9_) { emit_data_cost(1, 2, 3, word, false, !load); emit_charge(2, 1, 3, SCRATCH4, cdi); }
+        else { emit_cost7(1, 2, 3, slot7); e().sub_reg(R_BUDGET, R_BUDGET, 2); }
+      }
+      if (hdst == 0xFF) {
+        call_stub(rt().poll);
+        e().word(make_key(pc_ + step(), thumb_));
+      }
+    }
+    cache_.restore(s1);
+    if (ftime && hdst == 0xFF) {
+      u32 _keep = 0u;
+      const u32 _phd = load ? pinned_host(rd) : 0xFFu;
+      for (u32 _s = 0; _s < RegCache::NSLOT; ++_s) {
+        const u32 _h = RegCache::HOST[_s], _g = s1.slots[_s].guest;
+        if (_g != RegCache::NONE && _g == s0.slots[_s].guest && !(load && (_g == rd || _h == _phd))) {
+          if ((_h >= 4u && _h <= 11u && _h != SCRATCH1 && _h != SCRATCH2 && _h != SCRATCH3) || _h == SCRATCH4) _keep |= (1u << _h);
+          else if (!load) {
+            if ((_h == SCRATCH1 && a == 1) || (_h == SCRATCH2 && data == 2) || (_h == SCRATCH3 && !(a == 2 && data == 1))) _keep |= (1u << _h);
+          }
+        }
+      }
+      cache_.reload_except(_keep);
+    } else {
+      cache_.reload();
+    }
+    if (hdst != 0xFF) { e().pop(1u << hdst); e().pop(1u << a); }
+    cold_end_jump(join);
+  }'''
+          tr_txt = tr_txt[:m_es.start()] + new_emit_single + tr_txt[es_close + 1:]
+
+          m_ea = re.search(r"u32\s+emit_ea\s*\([^)]*\)\s*\{", tr_txt)
+          assert m_ea
+          _, ea_close = span_block(tr_txt, m_ea.end())
+          new_emit_ea = '''u32 emit_ea(u32 rn, bool off_imm, u32 off_val, u32 off_host, Shift sh, u32 amt, bool pre, bool up, bool wb, u32& data, u32 rm_guest = 0xFF) {
+    u32 b_val = 0, o_val = 0;
+    const bool b_kn = (rn == 15) ? (b_val = pc_ + 8u, true) : cache_.get_known(rn, b_val);
+    bool o_kn = false;
+    if (off_imm) { o_val = off_val; o_kn = true; }
+    else if (rm_guest < 15 && cache_.get_known(rm_guest, o_val) && sh == LSL) { o_val = amt ? (o_val << amt) : o_val; o_kn = true; }
+    const u32 base = reg_read(rn, pc_ + 8);
+    const u32 a = cache_.temp();
+    auto addoff = [&](u32 dst, u32 src) {
+      if (off_imm) { if (up) e().add_imm(dst, src, off_val, dst); else e().sub_imm(dst, src, off_val, dst); }
+      else e().dp_reg(up ? ADD : SUB, false, dst, src, off_host, sh, amt);
+    };
+    if (pre) addoff(a, base); else e().mov(a, base);
+    if (wb) {
+      if (data != 0xFF && data == base) { const u32 t = cache_.temp(); e().mov(t, data); data = t; }
+      const u32 w = cache_.write(rn, false);
+      if (pre) e().mov(w, a); else addoff(w, a);
+      cache_.unlock(w);
+      if (cond_ == AL && b_kn && o_kn && rn < 15) cache_.set_known(rn, up ? (b_val + o_val) : (b_val - o_val));
+    }
+    if (b_kn && (o_kn || !pre)) {
+      ea_known_ = true;
+      ea_addr_ = pre ? (up ? (b_val + o_val) : (b_val - o_val)) : b_val;
+      ea_aligned32_ = ((ea_addr_ & 3u) == 0u);
+    } else {
+      ea_known_ = false;
+      ea_aligned32_ = false;
+    }
+    if (rn != 15 && base != data) cache_.unlock(base);
+    if (!off_imm && off_host != data) cache_.unlock(off_host);
+    return a;
+  }'''
+          tr_txt = tr_txt[:m_ea.start()] + new_emit_ea + tr_txt[ea_close + 1:]
+
+          m_als = re.search(r"void\s+Translator::arm_ldr_str\s*\(\s*u32\s+instr\s*,\s*AOp\s+op\s*\)\s*\{", tr_txt)
+          assert m_als
+          _, als_close = span_block(tr_txt, m_als.end())
+          new_arm_ldr_str = '''void Translator::arm_ldr_str(u32 instr, AOp op) {
+  const bool l = instr & (1u << 20), b = instr & (1u << 22);
+  const bool p = instr & (1u << 24), u = instr & (1u << 23), w = instr & (1u << 21);
+  const u32 rn = (instr >> 16) & 0xF, rd = (instr >> 12) & 0xF;
+  const bool writeback = !p || w;
+  if (l && !b && op == AOp::LdrStrImm && rn == 15 && !writeback) {
+    const u32 addr = u ? pc_ + 8u + (instr & 0xFFFu) : pc_ + 8u - (instr & 0xFFFu);
+    u32 lit_val = 0u;
+    if (rd < 15 && try_fold_pc_literal(addr, lit_val)) {
+      if (a9_) note_dep(addr, mem::Timing::RETIME_DATA);
+      if (g_fast_timing) add_pending(fast_cost(1));
+      else add_pending(const_charge(cpu_.timing9[addr >> 12][2]));
+      const u32 hd = cache_.write(rd, false);
+      e().mov_imm(hd, lit_val);
+      if ((instr >> 28) == 0xEu) cache_.set_known(rd, lit_val);
+      return;
+    }
+  }
+  u32 data = 0xFF;
+  if (!l) data = rd == 15 ? pc_const(pc_ + 12) : cache_.read(rd);
+  u32 a;
+  if (op == AOp::LdrStrImm) a = emit_ea(rn, true, instr & 0xFFF, 0, LSL, 0, p, u, writeback, data);
+  else a = emit_ea(rn, false, 0, cache_.read(instr & 0xF), static_cast<Shift>((instr >> 5) & 3), (instr >> 7) & 0x1F, p, u, writeback, data, instr & 0xF);
+  int const_nd = -1;
+  if (l && a9_ && !b && op == AOp::LdrStrImm && rn == 15 && !writeback) {
+    const u32 addr = u ? pc_ + 8 + (instr & 0xFFF) : pc_ + 8 - (instr & 0xFFF);
+    note_dep(addr, mem::Timing::RETIME_DATA);
+    const_nd = cpu_.timing9[addr >> 12][2];
+    ea_aligned32_ = ((addr & 3u) == 0u);
+  }
+  if (l && rd == 15) {
+    const u32 t = cache_.temp();
+    emit_single(Mem::Ld32, a, 0xFF, 0, true, const_nd, t);
+    emit_branch_indirect(t, a9_, false, 0, 0, true);
+    return;
+  }
+  if (l) emit_single(b ? Mem::Ld8 : Mem::Ld32, a, 0xFF, rd, true, const_nd);
+  else emit_single(b ? Mem::St8 : Mem::St32, a, data, 0, false);
+  cache_.release(a);
+}'''
+          tr_txt = tr_txt[:m_als.start()] + new_arm_ldr_str + tr_txt[als_close + 1:]
+
+          tr_txt, n_alsh = re.subn(
+              r"else\s+a\s*=\s*emit_ea\(rn,\s*false,\s*0,\s*cache_\.read\(instr\s*&\s*0xF\),\s*LSL,\s*0,\s*p,\s*u,\s*writeback,\s*data\);",
+              "else a = emit_ea(rn, false, 0, cache_.read(instr & 0xF), LSL, 0, p, u, writeback, data, instr & 0xF);",
+              tr_txt, count=1
+          )
+          assert n_alsh == 1
+
+          m_tls = re.search(r"void\s+Translator::thumb_ldr_str\s*\(\s*u16\s+instr\s*,\s*TOp\s+op\s*\)\s*\{", tr_txt)
+          assert m_tls
+          _, tls_close = span_block(tr_txt, m_tls.end())
+          new_thumb_ldr_str = '''void Translator::thumb_ldr_str(u16 instr, TOp op) {
+  Mem m;
+  u32 rd;
+  int const_nd = -1;
+  u32 a;
+  ea_known_ = false;
+  ea_aligned32_ = false;
+  switch (op) {
+  case TOp::LdrPcRel: {
+    rd = (instr >> 8) & 7;
+    const u32 addr = ((pc_ + 4) & ~3u) + ((instr & 0xFF) << 2);
+    u32 lit_val = 0u;
+    if (try_fold_pc_literal(addr, lit_val)) {
+      if (a9_) note_dep(addr, mem::Timing::RETIME_DATA);
+      if (g_fast_timing) add_pending(fast_cost(1));
+      else add_pending(const_charge(cpu_.timing9[addr >> 12][2]));
+      const u32 hd = cache_.write(rd, false);
+      e().mov_imm(hd, lit_val);
+      cache_.set_known(rd, lit_val);
+      return;
+    }
+    a = pc_const(addr);
+    m = Mem::Ld32;
+    ea_known_ = true; ea_addr_ = addr; ea_aligned32_ = true;
+    if (a9_) { note_dep(addr, mem::Timing::RETIME_DATA); const_nd = cpu_.timing9[addr >> 12][2]; }
+    break;
+  }
+  case TOp::LdrStrReg: {
+    const u32 ro = (instr >> 6) & 7, rb = (instr >> 3) & 7;
+    rd = instr & 7;
+    u32 bv = 0, ov = 0;
+    if (cache_.get_known(rb, bv) && cache_.get_known(ro, ov)) { ea_known_ = true; ea_addr_ = bv + ov; ea_aligned32_ = ((ea_addr_ & 3u) == 0u); }
+    const u32 hb = cache_.read(rb), ho = cache_.read(ro);
+    a = cache_.temp();
+    e().add_reg(a, hb, ho);
+    cache_.unlock(hb); cache_.unlock(ho);
+    static const Mem kinds[8] = {Mem::St32, Mem::St16, Mem::St8, Mem::Ld8S, Mem::Ld32, Mem::Ld16, Mem::Ld8, Mem::Ld16S};
+    m = kinds[(instr >> 9) & 7];
+    break;
+  }
+  case TOp::LdrStrImm5: {
+    const u32 rb = (instr >> 3) & 7, imm = (instr >> 6) & 0x1F;
+    rd = instr & 7;
+    const bool l = instr & (1 << 11), b = instr & (1 << 12);
+    const u32 off = b ? imm : imm * 4u;
+    u32 bv = 0;
+    if (cache_.get_known(rb, bv)) { ea_known_ = true; ea_addr_ = bv + off; ea_aligned32_ = ((ea_addr_ & 3u) == 0u); }
+    const u32 hb = cache_.read(rb);
+    a = cache_.temp();
+    e().add_imm(a, hb, off, a);
+    cache_.unlock(hb);
+    m = b ? (l ? Mem::Ld8 : Mem::St8) : (l ? Mem::Ld32 : Mem::St32);
+    break;
+  }
+  case TOp::LdrStrHImm5: {
+    const u32 rb = (instr >> 3) & 7, off = ((instr >> 6) & 0x1Fu) * 2u;
+    rd = instr & 7;
+    u32 bv = 0;
+    if (cache_.get_known(rb, bv)) { ea_known_ = true; ea_addr_ = bv + off; }
+    const u32 hb = cache_.read(rb);
+    a = cache_.temp();
+    e().add_imm(a, hb, off, a);
+    cache_.unlock(hb);
+    m = (instr & (1 << 11)) ? Mem::Ld16 : Mem::St16;
+    break;
+  }
+  default: {
+    rd = (instr >> 8) & 7;
+    a = cache_.temp();
+    e().add_imm(a, pinned_host(13), (instr & 0xFF) * 4, a);
+    m = (instr & (1 << 11)) ? Mem::Ld32 : Mem::St32;
+    break;
+  }
+  }
+  if (is_load(m)) emit_single(m, a, 0xFF, rd, true, const_nd);
+  else emit_single(m, a, cache_.read(rd), 0, false);
+  cache_.release(a);
+}'''
+          tr_txt = tr_txt[:m_tls.start()] + new_thumb_ldr_str + tr_txt[tls_close + 1:]
+
+          adp_pat = (
+              r"(if\s*\(op\s*==\s*AOp::DpImm\)\s*e\(\)\.dp_imm\(dop,\s*s,\s*hd,\s*hn,\s*instr\s*&\s*0xFFF,\s*cond_\);\s*"
+              r"else\s+if\s*\(op\s*==\s*AOp::DpImmShift\)\s*e\(\)\.dp_reg\(dop,\s*s,\s*hd,\s*hn,\s*hm,\s*sh,\s*\(instr\s*>>\s*7\)\s*&\s*0x1F,\s*cond_\);\s*"
+              r"else\s+e\(\)\.dp_regshift\(dop,\s*s,\s*hd,\s*hn,\s*hm,\s*sh,\s*hs,\s*cond_\);)"
+          )
+          adp_pre = (
+              "u32 _kn_n = 0, _kn_m = 0;\n"
+              "  const bool _has_kn_n = !mov && ((rn == 15) ? (_kn_n = pcv, true) : cache_.get_known(rn, _kn_n));\n"
+              "  const bool _has_kn_m = (op != AOp::DpImm) && (((instr & 0xF) == 15) ? (_kn_m = pcv, true) : cache_.get_known(instr & 0xF, _kn_m));\n  "
+          )
+          tr_txt, n_adp0 = re.subn(r"(const\s+u32\s+hd\s*=\s*test\s*\?\s*0\s*:\s*dp_dst_\s*!=\s*0xFF\s*\?\s*dp_dst_\s*:\s*cache_\.write\(rd,\s*cond_\s*!=\s*AL\);)", lambda m: adp_pre + m.group(1), tr_txt, count=1)
+          adp_post_tail = (
+              "\n  if (!test && cond_ == AL && dp_dst_ == 0xFF && rd < 15) {\n"
+              "    bool _ok = false; u32 _op2 = 0;\n"
+              "    if (op == AOp::DpImm) { _op2 = rotr(instr & 0xFFu, ((instr >> 8) & 0xFu) * 2u); _ok = true; }\n"
+              "    else if (op == AOp::DpImmShift && _has_kn_m && sh == LSL) { const u32 _amt = (instr >> 7) & 0x1Fu; _op2 = _amt ? (_kn_m << _amt) : _kn_m; _ok = true; }\n"
+              "    if (_ok) {\n"
+              "      if (opcode == 0xDu) cache_.set_known(rd, _op2);\n"
+              "      else if (opcode == 0xFu) cache_.set_known(rd, ~_op2);\n"
+              "      else if (_has_kn_n) {\n"
+              "        if (opcode == 0x4u) cache_.set_known(rd, _kn_n + _op2);\n"
+              "        else if (opcode == 0x2u) cache_.set_known(rd, _kn_n - _op2);\n"
+              "        else if (opcode == 0xCu) cache_.set_known(rd, _kn_n | _op2);\n"
+              "        else if (opcode == 0xEu) cache_.set_known(rd, _kn_n & ~_op2);\n"
+              "        else if (opcode == 0x0u) cache_.set_known(rd, _kn_n & _op2);\n"
+              "        else if (opcode == 0x1u) cache_.set_known(rd, _kn_n ^ _op2);\n"
               "      }\n"
-              "      cache_.reload_except(_keep);\n"
-              "    } else {\n"
-              "      cache_.reload();\n"
               "    }\n"
-              "    if (hdst != 0xFF)"
+              "  }"
           )
-          tr_txt, n_tr2 = re.subn(tr_old_end, tr_new_end, tr_txt, count=1)
-          assert n_tr1 == 1 and n_trc == 1 and n_tr2 == 1
+          tr_txt, n_adp1 = re.subn(adp_pat, lambda m: m.group(1) + adp_post_tail, tr_txt, count=1)
+          assert n_adp0 == 1 and n_adp1 == 1
+
+          tr_txt, n_tsi = re.subn(
+              r"(case\s+TOp::ShiftImm:\s*\{\s*const\s+u32\s+type\s*=\s*\(instr\s*>>\s*11\)\s*&\s*3,\s*amt\s*=\s*\(instr\s*>>\s*6\)\s*&\s*0x1F,\s*rs\s*=\s*\(instr\s*>>\s*3\)\s*&\s*7,\s*rd\s*=\s*instr\s*&\s*7;\s*add_pending\(numC\(pc_\)\);)\s*const\s+u32\s+hs\s*=\s*cache_\.read\(rs\),\s*hd\s*=\s*cache_\.write\(rd,\s*false\);\s*e\(\)\.dp_reg\(MOV,\s*true,\s*hd,\s*0,\s*hs,\s*static_cast<Shift>\(type\),\s*amt\);[^\n]*",
+              r"\1\n    u32 _sv = 0; const bool _sk = cache_.get_known(rs, _sv);\n    const u32 hs = cache_.read(rs), hd = cache_.write(rd, false);\n    e().dp_reg(MOV, true, hd, 0, hs, static_cast<Shift>(type), amt);\n    if (_sk && type == 0u) cache_.set_known(rd, amt ? (_sv << amt) : _sv);\n    else if (_sk && type == 1u) cache_.set_known(rd, amt ? (_sv >> amt) : 0u);",
+              tr_txt, count=1
+          )
+          tr_txt, n_tasr = re.subn(
+              r"(case\s+TOp::AddSubReg:\s*\{\s*const\s+u32\s+rn\s*=\s*\(instr\s*>>\s*6\)\s*&\s*7,\s*rs\s*=\s*\(instr\s*>>\s*3\)\s*&\s*7,\s*rd\s*=\s*instr\s*&\s*7;\s*add_pending\(numC\(pc_\)\);)\s*const\s+u32\s+hs\s*=\s*cache_\.read\(rs\),\s*hn\s*=\s*cache_\.read\(rn\),\s*hd\s*=\s*cache_\.write\(rd,\s*false\);\s*e\(\)\.dp_reg\(\(instr\s*&\s*\(1\s*<<\s*9\)\)\s*\?\s*SUB\s*:\s*ADD,\s*true,\s*hd,\s*hs,\s*hn\);",
+              r"\1\n    u32 _sv = 0, _nv = 0; const bool _k = cache_.get_known(rs, _sv) && cache_.get_known(rn, _nv);\n    const u32 hs = cache_.read(rs), hn = cache_.read(rn), hd = cache_.write(rd, false);\n    e().dp_reg((instr & (1 << 9)) ? SUB : ADD, true, hd, hs, hn);\n    if (_k) cache_.set_known(rd, (instr & (1 << 9)) ? (_sv - _nv) : (_sv + _nv));",
+              tr_txt, count=1
+          )
+          tr_txt, n_tasi = re.subn(
+              r"(case\s+TOp::AddSubImm3:\s*\{\s*const\s+u32\s+imm\s*=\s*\(instr\s*>>\s*6\)\s*&\s*7,\s*rs\s*=\s*\(instr\s*>>\s*3\)\s*&\s*7,\s*rd\s*=\s*instr\s*&\s*7;\s*add_pending\(numC\(pc_\)\);)\s*const\s+u32\s+hs\s*=\s*cache_\.read\(rs\),\s*hd\s*=\s*cache_\.write\(rd,\s*false\);\s*e\(\)\.dp_imm\(\(instr\s*&\s*\(1\s*<<\s*9\)\)\s*\?\s*SUB\s*:\s*ADD,\s*true,\s*hd,\s*hs,\s*imm\);",
+              r"\1\n    u32 _sv = 0; const bool _sk = cache_.get_known(rs, _sv);\n    const u32 hs = cache_.read(rs), hd = cache_.write(rd, false);\n    e().dp_imm((instr & (1 << 9)) ? SUB : ADD, true, hd, hs, imm);\n    if (_sk) cache_.set_known(rd, (instr & (1 << 9)) ? (_sv - imm) : (_sv + imm));",
+              tr_txt, count=1
+          )
+          tr_txt, n_tmca = re.subn(
+              r"case\s+0:\s*e\(\)\.dp_imm\(MOV,\s*true,\s*cache_\.write\(rd,\s*false\),\s*0,\s*imm\);\s*break;\s*"
+              r"case\s+1:\s*e\(\)\.dp_imm\(CMP,\s*true,\s*0,\s*cache_\.read\(rd\),\s*imm\);\s*break;\s*"
+              r"case\s+2:\s*\{\s*const\s+u32\s+hd\s*=\s*cache_\.write\(rd,\s*true\);\s*e\(\)\.dp_imm\(ADD,\s*true,\s*hd,\s*hd,\s*imm\);\s*break;\s*\}\s*"
+              r"default:\s*\{\s*const\s+u32\s+hd\s*=\s*cache_\.write\(rd,\s*true\);\s*e\(\)\.dp_imm\(SUB,\s*true,\s*hd,\s*hd,\s*imm\);\s*break;\s*\}",
+              "case 0: e().dp_imm(MOV, true, cache_.write(rd, false), 0, imm); cache_.set_known(rd, imm); break;\n"
+              "    case 1: e().dp_imm(CMP, true, 0, cache_.read(rd), imm); break;\n"
+              "    case 2: { u32 _bv = 0; const bool _bk = cache_.get_known(rd, _bv); const u32 hd = cache_.write(rd, true); e().dp_imm(ADD, true, hd, hd, imm); if (_bk) cache_.set_known(rd, _bv + imm); break; }\n"
+              "    default: { u32 _bv = 0; const bool _bk = cache_.get_known(rd, _bv); const u32 hd = cache_.write(rd, true); e().dp_imm(SUB, true, hd, hd, imm); if (_bk) cache_.set_known(rd, _bv - imm); break; }",
+              tr_txt, count=1
+          )
+          tr_txt, n_taps = re.subn(
+              r"else\s+e\(\)\.mov_imm\(hd,\s*\(\(pc_\s*\+\s*4\)\s*&\s*~3u\)\s*\+\s*imm\);",
+              "else { const u32 _v = ((pc_ + 4) & ~3u) + imm; e().mov_imm(hd, _v); cache_.set_known(rd, _v); }",
+              tr_txt, count=1
+          )
+          tr_txt, n_tadj = re.subn(
+              r"(case\s+TOp::AdjustSp:\s*\{)",
+              r"\1\n    cache_.clear_known(13);",
+              tr_txt, count=1
+          )
+          assert n_tsi == 1 and n_tasr == 1 and n_tasi == 1 and n_tmca == 1 and n_taps == 1 and n_tadj == 1
+
+          tr_txt, n_run1 = re.subn(
+              r"(// Backward flag liveness\.\s*)u32\s+live\s*=\s*F_ALL;",
+              lambda m: (
+                  "block_start_ = start;\n  block_end_ = addr;\n"
+                  "  can_fold_span_ = !rt().strict && !rt().trace && !rt().cyclog && !jc_.parked.count(key_);\n"
+                  "  span_active_ = false;\n  cur_span_lo_ = start;\n"
+                  "  cur_span_hi_ = (addr > start) ? (addr - 1u) : start;\n  "
+                  + m.group(1) + "u32 live = compute_exit_live(addr);"
+              ),
+              tr_txt, count=1
+          )
+          tr_txt, n_run2 = re.subn(
+              r"(blk_\.guest_len\s*=\s*end_addr\s*-\s*start;)",
+              r"\1\n  if (span_active_ && end_addr > start) { blk_.span_lo = std::min(cur_span_lo_, start); blk_.span_hi = std::max(cur_span_hi_, end_addr - 1u); }",
+              tr_txt, count=1
+          )
+          assert n_run1 == 1 and n_run2 == 1
           open(tr_path, "w", encoding="utf-8").write(tr_txt)
-          log_patch("[V38-Translate] Fused slow_store_poll + full AAPCS callee-saved RegCache preservation across MMIO")
+          log_patch("[V42-Translate] PC-lit constant fold + intra-block const prop + inline GXPort/MMIO + 2-cyc MMIO walk bypass + exit-flag lookahead + aligned Ld32")
 
           cc_sites = 0
           for root, _, files in os.walk("dsperate_src/src/core/cpu/jit"):
@@ -840,7 +1462,7 @@ jobs:
           jtx_pos = rt_raw.find("JIT_TX")
           assert jtx_pos > 0
           best_open = -1
-          for m_fn in re.finditer(r"\b(?!if\b|for\b|while\b|switch\b)[\w:~]+\s*\([^;{}]*\)\s*\{", rt_raw):
+          for m_fn in re.finditer(r"\b(?!if\b|for\b|while\b)[\w:~]+\s*\([^;{}]*\)\s*\{", rt_raw):
               if m_fn.end() <= jtx_pos:
                   _, fn_close = span_block(rt_raw, m_fn.end())
                   if fn_close > jtx_pos:
@@ -852,7 +1474,11 @@ jobs:
           m_jst32 = re.search(r'extern\s+"C"\s+void\s+jit_h_st32\s*\([^)]*\)\s*\{', rt_raw)
           assert m_jld8 and m_jst32
           _, jst32_close = span_block(rt_raw, m_jst32.end())
-          fast_jit_helpers = '''extern "C" u32 jit_h_ld8(CpuContext* cpu, u32 addr) {
+          fast_jit_helpers = '''extern "C" void jit_h_gx_port32(CpuContext* cpu, u32 addr, u32 v) {
+            ++g_leap_diag_io_fast;
+            cpu->nds->bus.io_write(Cpu::ARM9, addr & ~3u, 32, v);
+          }
+          extern "C" u32 jit_h_ld8(CpuContext* cpu, u32 addr) {
             if (__builtin_expect((addr >> 24) == 0x04u, 1) && !mem::Bus::watch_active())
               return cpu->nds->io.read(cpu->which, addr, 8);
             if (u8* p = cpu->page_table.read_ptr(addr)) return *p;
@@ -903,13 +1529,14 @@ jobs:
           extern "C" void jit_h_st32(CpuContext* cpu, u32 addr, u32 v) {
             addr &= ~3u;
             const u32 rgn = addr >> 24;
-            if (__builtin_expect(rgn == 0x04u, 1) && !mem::Bus::watch_active()) {
-              cpu->nds->io.write(cpu->which, addr, 32, v);
+            if (__builtin_expect(rgn == 0x04u, 1)) {
+              if (cpu->which == Cpu::ARM9 && (addr - 0x04000400u) < 0x1CCu && !mem::Bus::watch_active()) ++g_leap_diag_io_fast;
+              cpu->nds->bus.io_write(cpu->which, addr, 32, v);
               if (__builtin_expect(cpu->halted, 0)) cpu->hot.alerts |= ALERT_HALTED;
               return;
             }
-            if (rgn == 0x05u) { cpu->nds->gpu.palette_store(cpu->which, addr, 32, v); return; }
-            if (rgn == 0x07u) { cpu->nds->gpu.oam_store(cpu->which, addr, 32, v); return; }
+            if (rgn == 0x05u && !mem::Bus::watch_active()) { cpu->nds->gpu.palette_store(cpu->which, addr, 32, v); return; }
+            if (rgn == 0x07u && !mem::Bus::watch_active()) { cpu->nds->gpu.oam_store(cpu->which, addr, 32, v); return; }
             bool code = false;
             if (u8* p = cpu->page_table.write_ptr(addr, &code)) { if (code) mem::store_code(p, &v, 4); else std::memcpy(p, &v, 4); return; }
             cpu->nds->bus.write32(cpu->which, addr, v);
@@ -950,6 +1577,7 @@ jobs:
           extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_jtx;
           extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_rv;
           extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_cc;
+          extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_io_fast;
           namespace {
           struct LeapCcSpan { uintptr_t lo, hi; };
           LeapCcSpan g_cc_spans[8];
@@ -989,7 +1617,7 @@ jobs:
           }
           '''
           open(rt_path, "w", encoding="utf-8").write(rt_cc_impl + rt_raw)
-          log_patch(f"[V40-JitRuntime] Clean single-dispatch Io/Pal/OAM JIT helpers + coalesced {cc_sites} icache site(s) + MAP_NORESERVE")
+          log_patch(f"[V42-JitRuntime] Bus::io_write GXPort fast-path + jit_h_gx_port32 + coalesced {cc_sites} icache site(s)")
 
           # 5. Direct Entry Fast-Path in Io::read + Io::write + V20 cart_pre_settle Poll-Sleep
           ioh_path = "dsperate_src/src/core/io/io.h"
@@ -1529,7 +2157,7 @@ jobs:
                       (_waddr >= 0x04000320u && _waddr < 0x040003C0u) ||
                       _waddr == 0x04000060u) {{
                     ++g_leap_diag_io_fast;
-                    if (_waddr >= 0x04000400u && _waddr < 0x04000440u) nds_.gpu3d.leap_bulk_fifo(&_wval, 1u);
+                    if (_waddr >= 0x04000400u && _waddr < 0x040005CCu) nds_.gpu3d.gx_port_write(_waddr, _wval);
                     else nds_.gpu3d.write(_waddr, 32u, _wval);
                     return;
                   }}
@@ -3295,7 +3923,7 @@ jobs:
 
           # 7. Gpu3D: Preserve ALL Persistent Lighting/Material/Texture State (0x20, 0x29..0x34) + Remove 64-Packet MTX Lookahead
           g3dh_path = "dsperate_src/src/core/gpu/gpu3d.h"
-          g3dh_raw = 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_3d_fifo_words;\n' + open(g3dh_path, "r", encoding="utf-8").read()
+          g3dh_raw = 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_3d_fifo_words;\nextern "C" __attribute__((visibility("hidden"))) unsigned g_leap_3d_active_frame;\n' + open(g3dh_path, "r", encoding="utf-8").read()
           g3dh_new, n_g3dh = re.subn(
               r"(\bvoid\s+write\s*\(\s*u32\s+\w+\s*,\s*u32\s+\w+\s*,\s*u32\s+\w+\s*\)\s*;)",
               r"\1\n  void leap_bulk_fifo(const u32* words, u32 n);",
@@ -3303,7 +3931,7 @@ jobs:
           )
           g3dh_new, n_gxpw = re.subn(
               r"(void\s+gx_port_write\s*\(\s*u32\s+addr\s*,\s*u32\s+value\s*\)\s*\{[^}]*?if\s*\(\s*!geometry_on_\s*\)\s*return\s*;)",
-              r"\1\n    ++g_leap_3d_fifo_words;",
+              r"\1\n    ++g_leap_3d_fifo_words; g_leap_3d_active_frame = 1u;",
               g3dh_new, count=1
           )
           assert n_g3dh == 1 and n_gxpw == 1
@@ -4177,7 +4805,7 @@ jobs:
           assert n_cr1 == 1 and n_cr2 == 1
           sh_txt, n_pr = re.subn(
               r"(void\s+preempt\s*\(\s*CpuContext\s*&\s*cpu\s*\)\s*\{\s*if\s*\(\s*running_\s*!=\s*&cpu\s*\|\|\s*cpu\.hot\.cycle_budget\s*<=\s*0\s*\)\s*return\s*;)",
-              r"void leap_flush_inline_dma();\n  \1\n    if (!dsi_ && g_leap_inline_dma && !in_dma_ && cpu.hot.cycle_budget > 128) { g_leap_pending_inline_dma = &cpu; return; }\n    ++g_leap_diag_preempts;",
+              r"void leap_flush_inline_dma();\n  \1\n    if (!dsi_ && g_leap_inline_dma && g_leap_in_dma_start && !in_dma_ && cpu.hot.cycle_budget > 128) { g_leap_pending_inline_dma = &cpu; return; }\n    ++g_leap_diag_preempts;",
               sh_txt, count=1
           )
           sh_txt, n_yd = re.subn(
@@ -4374,13 +5002,13 @@ jobs:
           sc_cand, n_cut = re.subn(cut_pat, cut_rep, sc_cand, count=1)
           assert n_cut == 1
           open(sc_path, "w", encoding="utf-8").write(sc_cand)
-          log_patch(f"[V41-Sched] V20 Unscoped GXPreempt + 256-slot 2-way ARMv7 IdleCut (cut={n_cut}) + ARM7 debt coalescer (md7={n_md7}) + M/32 ARM9 (rs={n_rs7})")
+          log_patch(f"[V42.1-Sched] Scoped DMA-Start Preempt + IdleCut Off Default (cut={n_cut}) + ARM7 debt coalescer (md7={n_md7}) + M/32 ARM9 (rs={n_rs7})")
 
           audit.close()
           PYEOF
           cat << 'LR_EOF' > dsperate_lr_src/src/libretro.cpp
           // SPDX-License-Identifier: GPL-3.0-or-later
-          // DSperate LeapsterGS Unified v41 Libretro Frontend (100%-Clock D3D Lock + L1-Hot 96p Half-Y + V20 MTX/ThumbIdle/256-Cut/GXPreempt + 6.5MB Frame-LRU TexCache)
+          // DSperate LeapsterGS Unified v42.1 Libretro Frontend (Native 192p + 100%-Clock D3D Lock + Direct GXPort/No-Flag Stubs + PC-Lit Fold + Exit-Flag Peek + No-Cut Sched)
           #include "libretro.h"
           #include "core/nds.h"
           #include "core/host_cores.h"
@@ -4426,7 +5054,7 @@ jobs:
           LEAP_HIDDEN unsigned           g_leap_hb_dma_mask        = 0;
           LEAP_HIDDEN unsigned           g_leap_hb_dma_crit_mask   = 0;
           LEAP_HIDDEN bool               g_leap_allow_3d_fx        = false;
-          LEAP_HIDDEN unsigned           g_leap_3d_y_mode          = 3; // 3 = 96p (1/2-Y V20 default), 2 = 128p, 1 = 144p, 0 = 192p
+          LEAP_HIDDEN unsigned           g_leap_3d_y_mode          = 0; // 0 = 192p (native full default), 1 = 144p, 2 = 128p, 3 = 96p
           LEAP_HIDDEN bool               g_leap_thumb_idle         = true;
           LEAP_HIDDEN unsigned           g_leap_diag_hy_lines      = 0;
           LEAP_HIDDEN unsigned           g_leap_diag_tex_decodes   = 0;
@@ -4521,7 +5149,7 @@ jobs:
           Arm9Timing manual_timing = Arm9Timing::SuperTurbo;
           Arm9Timing active_timing = Arm9Timing::SuperTurbo;
           bool timing_inited = false;
-          std::string active_idle = "all+cut";
+          std::string active_idle = "all";
           unsigned manual_clk9_mul32 = 32u;
           int manual_quantum = 4260;
 
@@ -4978,7 +5606,7 @@ jobs:
               {"dsperate_leap_inline_dma", "LeapsterGS Multi-Page & GXFIFO Direct DMA; enabled|disabled"},
               {"dsperate_leap_cart_burst", "LeapsterGS 128-Word Card Sector Burst; enabled|disabled"},
               {"dsperate_leap_spu_rate", "LeapsterGS SPU Mixer Rate; 16kHz (2x fast)|32kHz (exact)|8kHz (4x ultra)"},
-              {"dsperate_leap_3d_res41", "LeapsterGS 3D Vertical Resolution; 96p (1/2-Y fast)|128p (2/3-Y)|144p (3/4-Y sharp)|192p (full)"},
+              {"dsperate_leap_3d_res42", "LeapsterGS 3D Vertical Resolution; 192p (full)|144p (3/4-Y sharp)|128p (2/3-Y)|96p (1/2-Y fast)"},
               {"dsperate_leap_d3d_tm38", "LeapsterGS Auto-Gov Dual-3D Timing; fast|super_turbo|turbo"},
               {"dsperate_leap_d3d_clk41", "LeapsterGS Auto-Gov Dual-3D ARM9 Clock; 100%|88%|75%|69%|62%|56%|50%|47%"},
               {"dsperate_leap_3d_fx38", "LeapsterGS 3D Fog & Edge-Marking; disabled|enabled"},
@@ -4991,7 +5619,7 @@ jobs:
               {"dsperate_leap_lazy_2d", "LeapsterGS Lazy-2D VRAM Traps; disabled|enabled"},
               {"dsperate_leap_timing", "LeapsterGS Manual CPU Timing; super_turbo|turbo|fast|exact"},
               {"dsperate_leap_clk9", "LeapsterGS Manual ARM9 Clock; 100%|88%|75%|69%|62%|56%|50%|38%|31%|28%|25%|22%|19%|16%|125%|150%"},
-              {"dsperate_leap_idle", "LeapsterGS Poll/Idle Loop Skip; all+cut|all|gxstat|off"},
+              {"dsperate_leap_idle42", "LeapsterGS Poll/Idle Loop Skip; all|all+cut|gxstat|off"},
               {"dsperate_leap_fastmem", "LeapsterGS Host Fastmem (restart); enabled|disabled"},
               {"dsperate_leap_quantum", "LeapsterGS Manual Slice Quantum; 4260|3072|2048"},
               {"dsperate_frameskip", "LeapsterGS Manual Frameskip; deadline2|deadline3|deadline4|deadline5|deadline1|fixed1|fixed2|auto|slotplus|disabled"},
@@ -5049,8 +5677,8 @@ jobs:
             cfg_spu_shift = (sr == "32kHz (exact)") ? 0u : (sr == "8kHz (4x ultra)") ? 2u : 1u;
             g_leap_spu_shift = cfg_spu_shift;
 
-            const std::string ry = opt("dsperate_leap_3d_res41");
-            g_leap_3d_y_mode       = (ry == "192p (full)") ? 0u : (ry == "144p (3/4-Y sharp)") ? 1u : (ry == "128p (2/3-Y)") ? 2u : 3u;
+            const std::string ry = opt("dsperate_leap_3d_res42");
+            g_leap_3d_y_mode       = (ry == "144p (3/4-Y sharp)") ? 1u : (ry == "128p (2/3-Y)") ? 2u : (ry == "96p (1/2-Y fast)") ? 3u : 0u;
             g_leap_allow_3d_fx     = (opt("dsperate_leap_3d_fx38") == "enabled");
             const std::string dtm  = opt("dsperate_leap_d3d_tm38");
             d3d_auto_timing        = (dtm == "super_turbo") ? Arm9Timing::SuperTurbo : (dtm == "turbo") ? Arm9Timing::Turbo : Arm9Timing::Fast;
@@ -5076,8 +5704,8 @@ jobs:
               if (initial) { gov_in_3d = false; gov_3d_hot = 0; gov_2d_calm = 0; }
             }
 
-            const std::string idl = opt("dsperate_leap_idle");
-            active_idle = (idl == "all" || idl == "gxstat" || idl == "off" || idl == "all+cut") ? idl : "all+cut";
+            const std::string idl = opt("dsperate_leap_idle42");
+            active_idle = (idl == "all+cut" || idl == "gxstat" || idl == "off" || idl == "all") ? idl : "all";
             apply_sched_idle_settings();
 
             const std::string q = opt("dsperate_leap_quantum");
@@ -5211,7 +5839,7 @@ jobs:
             if (!telemetry_on || tfp) return;
             tfp = std::fopen("/tmp/dsperate_telemetry.log", "w");
             if (tfp) {
-              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 41 (100%-Clock D3D Lock + L1-Hot 96p Half-Y + V20 MTX/ThumbIdle/256-Cut/GXPreempt + 6.5MB Frame-LRU TexCache) ===\n", tfp);
+              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 42.1 (Native 192p + 100%-Clock D3D Lock + Direct GXPort/No-Flag Stubs + PC-Lit Fold + Exit-Flag Peek + No-Cut Sched) ===\n", tfp);
               std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n", tfp);
               std::fflush(tfp);
             }
@@ -5265,7 +5893,7 @@ jobs:
           RETRO_API void retro_get_system_info(retro_system_info* info) {
             std::memset(info, 0, sizeof *info);
             info->library_name = "DSperate";
-            info->library_version = "v4.2.0-leapstergs-unified-v41";
+            info->library_version = "v4.2.0-leapstergs-unified-v42.1";
             info->valid_extensions = "nds|zip";
             info->need_fullpath = true;
             info->block_extract = true;
@@ -5316,7 +5944,7 @@ jobs:
             fastmem_on = (opt("dsperate_leap_fastmem") != "disabled");
             setenv("DS_FASTMEM", fastmem_on ? "1" : "0", 1);
 
-            const std::string idl = opt("dsperate_leap_idle");
+            const std::string idl = opt("dsperate_leap_idle42");
             setenv("DS_IDLE_SKIP", (idl == "off") ? "0" : (idl == "gxstat") ? "1" : "all", 1);
             timing_inited = false;
             reset_d3d_tracking();
@@ -6067,16 +6695,16 @@ jobs:
           set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
           TC_EOF
 
-          rm -rf /work/build_step41
-          cmake -S /work/dsperate_src -B /work/build_step41 -G Ninja \
+          rm -rf /work/build_step42_1
+          cmake -S /work/dsperate_src -B /work/build_step42_1 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
             -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
             -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step41.log
+            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step42_1.log
 
-          ninja -C /work/build_step41 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step41.log
+          ninja -C /work/build_step42_1 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step42_1.log
 
           arm-linux-gnueabi-gcc-8 -std=gnu11 \
             -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
@@ -6105,10 +6733,10 @@ jobs:
             -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
             -o /work/dsperate_libretro.so \
             /tmp/libretro_leapstergs.o \
-            /work/build_step41/src/core/libdsperate_core.a \
+            /work/build_step42_1/src/core/libdsperate_core.a \
             /tmp/leap_glibc217_shim.o \
             $VER_SCRIPT -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step41.log
+            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step42_1.log
 
           {
             echo ""
@@ -6151,17 +6779,17 @@ jobs:
             arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
             echo "--- Stripped Binary Size: ---"
             ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-          } >> /work/dsperate_step41_audit.txt
+          } >> /work/dsperate_step42_1_audit.txt
           DOCKER_EOF
 
-      - name: Upload LeapsterGS DSperate Unified Step 41 Core + Info + Audit Report + Hot Sources
+      - name: Upload LeapsterGS DSperate Unified Step 42.1 Core + Info + Audit Report + Hot Sources
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dsperate_libretro_leapstergs_unified_step41
+          name: dsperate_libretro_leapstergs_unified_step42_1
           path: |
             dsperate_libretro.so
             dsperate_libretro.info
-            dsperate_step41_audit.txt
-            build_dsperate_step41.log
+            dsperate_step42_1_audit.txt
+            build_dsperate_step42_1.log
             dsperate_hot_sources.tar.gz
