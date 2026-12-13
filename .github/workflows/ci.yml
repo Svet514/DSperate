@@ -821,112 +821,112 @@ jobs:
           assert n_rc_st == 1 and n_rc_wr == 1 and n_rc_rl == 1 and n_rc_fl == 1 and n_rc_sv == 1 and n_rc_rs == 1 and n_rc_mem == 1
 
           tr_helpers = '''  u32  block_start_ = 0, block_end_ = 0;
-  bool span_active_ = false, can_fold_span_ = false;
-  u32  cur_span_lo_ = 0, cur_span_hi_ = 0;
-  bool ea_known_ = false;
-  u32  ea_addr_ = 0;
-  bool ea_aligned32_ = false;
+            bool span_active_ = false, can_fold_span_ = false;
+            u32  cur_span_lo_ = 0, cur_span_hi_ = 0;
+            bool ea_known_ = false;
+            u32  ea_addr_ = 0;
+            bool ea_aligned32_ = false;
 
-  bool try_extend_span(u32 lo, u32 hi) {
-    if (!can_fold_span_ || lo > hi || block_end_ <= block_start_) return false;
-    const u32 b_lo = block_start_, b_hi = block_end_ - 1u;
-    const u32 c_lo = std::min(span_active_ ? cur_span_lo_ : b_lo, std::min(b_lo, lo));
-    const u32 c_hi = std::max(span_active_ ? cur_span_hi_ : b_hi, std::max(b_hi, hi));
-    if (((c_hi >> mem::PAGE_SHIFT) - (c_lo >> mem::PAGE_SHIFT)) > 1u) return false;
-    const bool same_pages = ((c_lo >> mem::PAGE_SHIFT) == (b_lo >> mem::PAGE_SHIFT)) &&
-                            ((c_hi >> mem::PAGE_SHIFT) == (b_hi >> mem::PAGE_SHIFT));
-    const bool adj_main_ram = ((b_lo >> 24) == 0x02u) && ((c_lo >> 24) == 0x02u) &&
-                              (((c_lo ^ c_hi) & 0x00C00000u) == 0u);
-    if (!same_pages && !adj_main_ram) return false;
-    const u8* p0 = cpu_.page_table.read_ptr(c_lo);
-    const u8* p1 = cpu_.page_table.read_ptr(c_hi);
-    if (!p0 || !p1 || p1 < p0) return false;
-    span_active_ = true;
-    cur_span_lo_ = c_lo;
-    cur_span_hi_ = c_hi;
-    return true;
-  }
+            bool try_extend_span(u32 lo, u32 hi) {
+              if (!can_fold_span_ || lo > hi || block_end_ <= block_start_) return false;
+              const u32 b_lo = block_start_, b_hi = block_end_ - 1u;
+              const u32 c_lo = std::min(span_active_ ? cur_span_lo_ : b_lo, std::min(b_lo, lo));
+              const u32 c_hi = std::max(span_active_ ? cur_span_hi_ : b_hi, std::max(b_hi, hi));
+              if (((c_hi >> mem::PAGE_SHIFT) - (c_lo >> mem::PAGE_SHIFT)) > 1u) return false;
+              const bool same_pages = ((c_lo >> mem::PAGE_SHIFT) == (b_lo >> mem::PAGE_SHIFT)) &&
+                                      ((c_hi >> mem::PAGE_SHIFT) == (b_hi >> mem::PAGE_SHIFT));
+              const bool adj_main_ram = ((b_lo >> 24) == 0x02u) && ((c_lo >> 24) == 0x02u) &&
+                                        (((c_lo ^ c_hi) & 0x00C00000u) == 0u);
+              if (!same_pages && !adj_main_ram) return false;
+              const u8* p0 = cpu_.page_table.read_ptr(c_lo);
+              const u8* p1 = cpu_.page_table.read_ptr(c_hi);
+              if (!p0 || !p1 || p1 < p0) return false;
+              span_active_ = true;
+              cur_span_lo_ = c_lo;
+              cur_span_hi_ = c_hi;
+              return true;
+            }
 
-  bool try_fold_pc_literal(u32 addr, u32& val_out) {
-    if (!can_fold_span_ || (addr & 3u) != 0u || (!a9_ && !g_fast_timing)) return false;
-    if (((addr ^ (addr + 3u)) >> mem::PAGE_SHIFT) != 0u) return false;
-    const u8* p = cpu_.page_table.read_ptr(addr);
-    if (!p || !try_extend_span(addr, addr + 3u)) return false;
-    std::memcpy(&val_out, p, 4);
-    return true;
-  }
+            bool try_fold_pc_literal(u32 addr, u32& val_out) {
+              if (!can_fold_span_ || (addr & 3u) != 0u || (!a9_ && !g_fast_timing)) return false;
+              if (((addr ^ (addr + 3u)) >> mem::PAGE_SHIFT) != 0u) return false;
+              const u8* p = cpu_.page_table.read_ptr(addr);
+              if (!p || !try_extend_span(addr, addr + 3u)) return false;
+              std::memcpy(&val_out, p, 4);
+              return true;
+            }
 
-  u32 peek_target_live(u32 target_pc, bool target_thumb) {
-    if (!can_fold_span_) return F_ALL;
-    u32 must_read = 0u, killed = 0u;
-    u32 a = target_pc;
-    const u32 stp = target_thumb ? 2u : 4u;
-    u32 prev_raw = 0u;
-    for (u32 k = 0; k < 10u; ++k, a += stp) {
-      if (((a ^ (a + stp - 1u)) >> mem::PAGE_SHIFT) != 0u) break;
-      const u8* p = cpu_.page_table.read_ptr(a);
-      if (!p || !try_extend_span(a, a + stp - 1u)) break;
-      u32 raw = 0u;
-      if (target_thumb) { u16 v; std::memcpy(&v, p, 2); raw = v; }
-      else std::memcpy(&raw, p, 4);
-      const bool paired = target_thumb && k > 0u && arm::decode_thumb(static_cast<u16>(prev_raw)) == TOp::BlPrefix;
-      const bool fb = (target_thumb ? thumb_needs_fallback(static_cast<u16>(raw), a9_, paired) : arm_needs_fallback(raw, a9_)) || (!a9_ && !g_fast_timing);
-      const FlagUse u = fb ? FlagUse{F_ALL, 0}
-                      : target_thumb ? thumb_flag_use(static_cast<u16>(raw), a9_, paired) : arm_flag_use(raw, a9_);
-      must_read |= (u.reads & ~killed);
-      killed |= u.writes;
-      if ((must_read | killed) == F_ALL) break;
-      prev_raw = raw;
-      if (target_thumb ? shape::thumb_ends_block(static_cast<u16>(raw)) : shape::arm_ends_block(raw, a9_)) break;
-    }
-    return must_read | (F_ALL & ~killed);
-  }
+            u32 peek_target_live(u32 target_pc, bool target_thumb) {
+              if (!can_fold_span_) return F_ALL;
+              u32 must_read = 0u, killed = 0u;
+              u32 a = target_pc;
+              const u32 stp = target_thumb ? 2u : 4u;
+              u32 prev_raw = 0u;
+              for (u32 k = 0; k < 10u; ++k, a += stp) {
+                if (((a ^ (a + stp - 1u)) >> mem::PAGE_SHIFT) != 0u) break;
+                const u8* p = cpu_.page_table.read_ptr(a);
+                if (!p || !try_extend_span(a, a + stp - 1u)) break;
+                u32 raw = 0u;
+                if (target_thumb) { u16 v; std::memcpy(&v, p, 2); raw = v; }
+                else std::memcpy(&raw, p, 4);
+                const bool paired = target_thumb && k > 0u && arm::decode_thumb(static_cast<u16>(prev_raw)) == TOp::BlPrefix;
+                const bool fb = (target_thumb ? thumb_needs_fallback(static_cast<u16>(raw), a9_, paired) : arm_needs_fallback(raw, a9_)) || (!a9_ && !g_fast_timing);
+                const FlagUse u = fb ? FlagUse{F_ALL, 0}
+                                : target_thumb ? thumb_flag_use(static_cast<u16>(raw), a9_, paired) : arm_flag_use(raw, a9_);
+                must_read |= (u.reads & ~killed);
+                killed |= u.writes;
+                if ((must_read | killed) == F_ALL) break;
+                prev_raw = raw;
+                if (target_thumb ? shape::thumb_ends_block(static_cast<u16>(raw)) : shape::arm_ends_block(raw, a9_)) break;
+              }
+              return must_read | (F_ALL & ~killed);
+            }
 
-  u32 compute_exit_live(u32 fallthrough_addr) {
-    if (!can_fold_span_ || instrs_.empty()) return F_ALL;
-    const Instr& last = instrs_.back();
-    if (last.fallback) return F_ALL;
-    if (thumb_) {
-      const u16 ir = static_cast<u16>(last.raw);
-      const TOp op = arm::decode_thumb(ir);
-      if (!shape::thumb_ends_block(ir)) return peek_target_live(fallthrough_addr, true);
-      if (op == TOp::B) {
-        const s32 off = static_cast<s32>(static_cast<u32>(ir) << 21) >> 20;
-        return peek_target_live(last.addr + 4u + static_cast<u32>(off), true);
-      }
-      if (op == TOp::BCond) {
-        const s32 off = static_cast<s8>(ir & 0xFFu) * 2;
-        return peek_target_live(last.addr + 4u + static_cast<u32>(off), true) |
-               peek_target_live(last.addr + 2u, true);
-      }
-      if ((op == TOp::BlSuffix || op == TOp::BlxSuffix) && instrs_.size() >= 2u) {
-        const Instr& prv = instrs_[instrs_.size() - 2u];
-        if (arm::decode_thumb(static_cast<u16>(prv.raw)) == TOp::BlPrefix) {
-          const s32 poff = static_cast<s32>(static_cast<u32>(prv.raw) << 21) >> 9;
-          const u32 tgt = prv.addr + 4u + static_cast<u32>(poff) + ((ir & 0x7FFu) << 1);
-          const bool blx = (op == TOp::BlxSuffix);
-          return peek_target_live(blx ? (tgt & ~3u) : (tgt & ~1u), !blx);
-        }
-      }
-      return F_ALL;
-    }
-    const u32 ir = last.raw, cond = ir >> 28;
-    if (!shape::arm_ends_block(ir, a9_)) return peek_target_live(fallthrough_addr, false);
-    if (cond == 0xFu && ((ir >> 25) & 7u) == 5u && a9_) {
-      s32 off = static_cast<s32>(ir << 8) >> 6;
-      off |= (ir >> 23) & 2;
-      return peek_target_live((last.addr + 8u + static_cast<u32>(off)) & ~1u, true);
-    }
-    if (cond < 0xFu) {
-      const AOp op = arm::decode_arm(ir);
-      if (op == AOp::B || op == AOp::Bl) {
-        const s32 off = static_cast<s32>(ir << 8) >> 6;
-        const u32 t_live = peek_target_live(last.addr + 8u + static_cast<u32>(off), false);
-        return (cond == 0xEu) ? t_live : (t_live | peek_target_live(last.addr + 4u, false));
-      }
-    }
-    return F_ALL;
-  }'''
+            u32 compute_exit_live(u32 fallthrough_addr) {
+              if (!can_fold_span_ || instrs_.empty()) return F_ALL;
+              const Instr& last = instrs_.back();
+              if (last.fallback) return F_ALL;
+              if (thumb_) {
+                const u16 ir = static_cast<u16>(last.raw);
+                const TOp op = arm::decode_thumb(ir);
+                if (!shape::thumb_ends_block(ir)) return peek_target_live(fallthrough_addr, true);
+                if (op == TOp::B) {
+                  const s32 off = static_cast<s32>(static_cast<u32>(ir) << 21) >> 20;
+                  return peek_target_live(last.addr + 4u + static_cast<u32>(off), true);
+                }
+                if (op == TOp::BCond) {
+                  const s32 off = static_cast<s8>(ir & 0xFFu) * 2;
+                  return peek_target_live(last.addr + 4u + static_cast<u32>(off), true) |
+                         peek_target_live(last.addr + 2u, true);
+                }
+                if ((op == TOp::BlSuffix || op == TOp::BlxSuffix) && instrs_.size() >= 2u) {
+                  const Instr& prv = instrs_[instrs_.size() - 2u];
+                  if (arm::decode_thumb(static_cast<u16>(prv.raw)) == TOp::BlPrefix) {
+                    const s32 poff = static_cast<s32>(static_cast<u32>(prv.raw) << 21) >> 9;
+                    const u32 tgt = prv.addr + 4u + static_cast<u32>(poff) + ((ir & 0x7FFu) << 1);
+                    const bool blx = (op == TOp::BlxSuffix);
+                    return peek_target_live(blx ? (tgt & ~3u) : (tgt & ~1u), !blx);
+                  }
+                }
+                return F_ALL;
+              }
+              const u32 ir = last.raw, cond = ir >> 28;
+              if (!shape::arm_ends_block(ir, a9_)) return peek_target_live(fallthrough_addr, false);
+              if (cond == 0xFu && ((ir >> 25) & 7u) == 5u && a9_) {
+                s32 off = static_cast<s32>(ir << 8) >> 6;
+                off |= (ir >> 23) & 2;
+                return peek_target_live((last.addr + 8u + static_cast<u32>(off)) & ~1u, true);
+              }
+              if (cond < 0xFu) {
+                const AOp op = arm::decode_arm(ir);
+                if (op == AOp::B || op == AOp::Bl) {
+                  const s32 off = static_cast<s32>(ir << 8) >> 6;
+                  const u32 t_live = peek_target_live(last.addr + 8u + static_cast<u32>(off), false);
+                  return (cond == 0xEu) ? t_live : (t_live | peek_target_live(last.addr + 4u, false));
+                }
+              }
+              return F_ALL;
+            }'''
 
           tr_txt, n_th = re.subn(
               r"(int\s+charge_as_\s*=\s*-1;[^\n]*)",
@@ -958,283 +958,283 @@ jobs:
           assert m_es
           _, es_close = span_block(tr_txt, m_es.end())
           new_emit_single = '''void emit_single(Mem m, u32 a, u32 data, u32 rd, bool cdi, int const_nd = -1, u32 hdst = 0xFF) {
-    struct _EaReset { bool& k; bool& al; ~_EaReset() { k = false; al = false; } } _ear{ea_known_, ea_aligned32_};
-    const bool load = is_load(m), word = is_word(m);
-    const bool ftime = g_fast_timing;
-    const bool const_cost = const_nd >= 0 && !ftime;
-    if (const_cost) add_pending(const_charge(static_cast<u32>(const_nd)));
-    flush_pending();
-    const int slot7 = (const_cost || ftime) ? -1 : cost7_slot(cdi, word);
-    assert(a9_ || const_cost || ftime || slot7 >= 0);
-    const bool nf = (live_ == 0u);
-    const u32 sz = size_index(m);
+              struct _EaReset { bool& k; bool& al; ~_EaReset() { k = false; al = false; } } _ear{ea_known_, ea_aligned32_};
+              const bool load = is_load(m), word = is_word(m);
+              const bool ftime = g_fast_timing;
+              const bool const_cost = const_nd >= 0 && !ftime;
+              if (const_cost) add_pending(const_charge(static_cast<u32>(const_nd)));
+              flush_pending();
+              const int slot7 = (const_cost || ftime) ? -1 : cost7_slot(cdi, word);
+              assert(a9_ || const_cost || ftime || slot7 >= 0);
+              const bool nf = (live_ == 0u);
+              const u32 sz = size_index(m);
 
-    if (ea_known_ && a9_ && m == Mem::St32 && hdst == 0xFF && (ea_addr_ - 0x04000400u) < 0x1CCu) {
-      const bool save_r12 = cache_.host_live(1) || cache_.host_live(2);
-      if (save_r12) e().push((1u << 1) | (1u << 2));
-      if (a == 2 && data == 1) {
-        e().mov(R_LR, 1); e().mov(1, 2); e().mov(2, R_LR);
-      } else {
-        emit_slow_args(a, data);
-      }
-      call_stub(nf ? rt().gx_port_store_nf : rt().gx_port_store);
-      if (save_r12) e().pop((1u << 1) | (1u << 2));
-      if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
-      else if (!const_cost) {
-        note_dep(ea_addr_, mem::Timing::RETIME_DATA);
-        charge_now(const_charge(cpu_.timing9[ea_addr_ >> 12][6]));
-      }
-      return;
-    }
+              if (ea_known_ && a9_ && m == Mem::St32 && hdst == 0xFF && (ea_addr_ - 0x04000400u) < 0x1CCu) {
+                const bool save_r12 = cache_.host_live(1) || cache_.host_live(2);
+                if (save_r12) e().push((1u << 1) | (1u << 2));
+                if (a == 2 && data == 1) {
+                  e().mov(R_LR, 1); e().mov(1, 2); e().mov(2, R_LR);
+                } else {
+                  emit_slow_args(a, data);
+                }
+                call_stub(nf ? rt().gx_port_store_nf : rt().gx_port_store);
+                if (save_r12) e().pop((1u << 1) | (1u << 2));
+                if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
+                else if (!const_cost) {
+                  note_dep(ea_addr_, mem::Timing::RETIME_DATA);
+                  charge_now(const_charge(cpu_.timing9[ea_addr_ >> 12][6]));
+                }
+                return;
+              }
 
-    const u32 known_rgn = ea_known_ ? (ea_addr_ >> 24) : 0u;
-    if (ea_known_ && (known_rgn == 0x04u || (!load && (known_rgn == 0x05u || known_rgn == 0x07u)))) {
-      const RegCache::State s0 = cache_.save();
-      cache_.writeback();
-      u32 d_unused = 0;
-      if (load && hdst == 0xFF) d_unused = cache_.write(rd, false);
-      (void)d_unused;
-      const RegCache::State s1 = cache_.save();
-      emit_slow_args(a, load ? 0xFF : data);
-      if (load && !a9_) {
-        e().mov_imm(SCRATCH3, pc_ + (thumb_ ? 4 : 8));
-        e().str(SCRATCH3, R_CTX, off_reg(15));
-      }
-      if (!load && ftime && hdst == 0xFF) {
-        const u32 _fc = charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1);
-        e().mov_imm(0, _fc);
-        call_stub(nf ? rt().slow_store_poll_nf[sz] : rt().slow_store_poll[sz]);
-        e().word(make_key(pc_ + step(), thumb_));
-      } else {
-        call_stub(load ? (nf ? rt().slow_load_nf[sz] : rt().slow_load[sz])
-                       : (nf ? rt().slow_store_nf[sz] : rt().slow_store[sz]));
-        if (load) {
-          emit_load_post(m, 0, 1, 2);
-          if (hdst != 0xFF) e().push(0x3);
-          else if (const u32 h = pinned_host(rd); h != 0xFF) e().mov(h, 0); else e().str(0, R_CTX, off_reg(rd));
-        }
-        if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
-        else if (!const_cost) {
-          if (a9_) { emit_data_cost(1, 2, 3, word, false, !load); emit_charge(2, 1, 3, SCRATCH4, cdi); }
-          else { emit_cost7(1, 2, 3, slot7); e().sub_reg(R_BUDGET, R_BUDGET, 2); }
-        }
-        if (hdst == 0xFF) {
-          call_stub(rt().poll);
-          e().word(make_key(pc_ + step(), thumb_));
-        }
-      }
-      cache_.restore(s1);
-      if (ftime && hdst == 0xFF) {
-        u32 _keep = 0u;
-        const u32 _phd = load ? pinned_host(rd) : 0xFFu;
-        for (u32 _s = 0; _s < RegCache::NSLOT; ++_s) {
-          const u32 _h = RegCache::HOST[_s], _g = s1.slots[_s].guest;
-          if (_g != RegCache::NONE && _g == s0.slots[_s].guest && !(load && (_g == rd || _h == _phd))) {
-            if ((_h >= 4u && _h <= 11u && _h != SCRATCH1 && _h != SCRATCH2 && _h != SCRATCH3) || _h == SCRATCH4) _keep |= (1u << _h);
-            else if (!load) {
-              if ((_h == SCRATCH1 && a == 1) || (_h == SCRATCH2 && data == 2) || (_h == SCRATCH3 && !(a == 2 && data == 1))) _keep |= (1u << _h);
-            }
-          }
-        }
-        cache_.reload_except(_keep);
-      } else {
-        cache_.reload();
-      }
-      if (hdst != 0xFF) { e().pop(1u << hdst); e().pop(1u << a); }
-      return;
-    }
+              const u32 known_rgn = ea_known_ ? (ea_addr_ >> 24) : 0u;
+              if (ea_known_ && (known_rgn == 0x04u || (!load && (known_rgn == 0x05u || known_rgn == 0x07u)))) {
+                const RegCache::State s0 = cache_.save();
+                cache_.writeback();
+                u32 d_unused = 0;
+                if (load && hdst == 0xFF) d_unused = cache_.write(rd, false);
+                (void)d_unused;
+                const RegCache::State s1 = cache_.save();
+                emit_slow_args(a, load ? 0xFF : data);
+                if (load && !a9_) {
+                  e().mov_imm(SCRATCH3, pc_ + (thumb_ ? 4 : 8));
+                  e().str(SCRATCH3, R_CTX, off_reg(15));
+                }
+                if (!load && ftime && hdst == 0xFF) {
+                  const u32 _fc = charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1);
+                  e().mov_imm(0, _fc);
+                  call_stub(nf ? rt().slow_store_poll_nf[sz] : rt().slow_store_poll[sz]);
+                  e().word(make_key(pc_ + step(), thumb_));
+                } else {
+                  call_stub(load ? (nf ? rt().slow_load_nf[sz] : rt().slow_load[sz])
+                                 : (nf ? rt().slow_store_nf[sz] : rt().slow_store[sz]));
+                  if (load) {
+                    emit_load_post(m, 0, 1, 2);
+                    if (hdst != 0xFF) e().push(0x3);
+                    else if (const u32 h = pinned_host(rd); h != 0xFF) e().mov(h, 0); else e().str(0, R_CTX, off_reg(rd));
+                  }
+                  if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
+                  else if (!const_cost) {
+                    if (a9_) { emit_data_cost(1, 2, 3, word, false, !load); emit_charge(2, 1, 3, SCRATCH4, cdi); }
+                    else { emit_cost7(1, 2, 3, slot7); e().sub_reg(R_BUDGET, R_BUDGET, 2); }
+                  }
+                  if (hdst == 0xFF) {
+                    call_stub(rt().poll);
+                    e().word(make_key(pc_ + step(), thumb_));
+                  }
+                }
+                cache_.restore(s1);
+                if (ftime && hdst == 0xFF) {
+                  u32 _keep = 0u;
+                  const u32 _phd = load ? pinned_host(rd) : 0xFFu;
+                  for (u32 _s = 0; _s < RegCache::NSLOT; ++_s) {
+                    const u32 _h = RegCache::HOST[_s], _g = s1.slots[_s].guest;
+                    if (_g != RegCache::NONE && _g == s0.slots[_s].guest && !(load && (_g == rd || _h == _phd))) {
+                      if ((_h >= 4u && _h <= 11u && _h != SCRATCH1 && _h != SCRATCH2 && _h != SCRATCH3) || _h == SCRATCH4) _keep |= (1u << _h);
+                      else if (!load) {
+                        if ((_h == SCRATCH1 && a == 1) || (_h == SCRATCH2 && data == 2) || (_h == SCRATCH3 && !(a == 2 && data == 1))) _keep |= (1u << _h);
+                      }
+                    }
+                  }
+                  cache_.reload_except(_keep);
+                } else {
+                  cache_.reload();
+                }
+                if (hdst != 0xFF) { e().pop(1u << hdst); e().pop(1u << a); }
+                return;
+              }
 
-    const bool fast = fm_fast();
-    const u32 f = fast ? 0xFFu : flags_begin();
-    const u32 en = cache_.temp();
-    const RegCache::State s0 = cache_.save();
-    std::vector<size_t> fail;
-    size_t patch = 0;
-    if (fast) patch = fm_region(a, en);
-    else {
-      e().eor_imm(en, a, 0x04000000u);
-      e().cmp_imm(en, !load ? 0x02000000u : 0x01000000u);
-      fail.push_back(e().b_fwd(CC));
-      emit_entry_load(a, en);
-      if (!load) { e().tst_imm(en, 0xC0000000u); fail.push_back(e().b_fwd(NE)); }
-      e().dp_reg(MOV, true, en, 0, en, LSL, 2);
-      fail.push_back(e().b_fwd(EQ));
-      flags_end(f);
-    }
-    e().add_reg(en, en, a);
-    u32 d = 0;
-    if (load) d = hdst != 0xFF ? hdst : cache_.write(rd, false);
-    auto site = [&] { if (fast) fm_fault_here(); };
-    switch (m) {
-    case Mem::Ld32:
-      if (!ea_aligned32_) e().and_imm(en, en, ~3u);
-      site();
-      e().ldr(d, en, 0);
-      if (!ea_aligned32_) { e().lsl_imm(en, a, 3); e().ror_reg(d, d, en); }
-      break;
-    case Mem::Ld16:
-      e().and_imm(en, en, ~1u); site(); e().ldrh(d, en, 0);
-      if (!a9_) { e().and_imm(en, a, 1); e().lsl_imm(en, en, 3); e().ror_reg(d, d, en); }
-      break;
-    case Mem::Ld8:  site(); e().ldrb(d, en, 0); break;
-    case Mem::Ld8S: site(); e().ldrsb(d, en, 0); break;
-    case Mem::Ld16S:
-      e().and_imm(en, en, ~1u); site(); e().ldrsh(d, en, 0);
-      if (!a9_) { e().and_imm(en, a, 1); e().lsl_imm(en, en, 3); e().asr_reg(d, d, en); }
-      break;
-    case Mem::St32: e().and_imm(en, en, ~3u); site(); e().str(data, en, 0); break;
-    case Mem::St16: e().and_imm(en, en, ~1u); site(); e().strh(data, en, 0); break;
-    case Mem::St8:  site(); e().strb(data, en, 0); break;
-    }
-    if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
-    else if (!const_cost) {
-      const u32 c = cache_.temp();
-      if (a9_) { emit_data_cost(a, c, en, word, false, !load); emit_charge(c, a, en, en, cdi); }
-      else { emit_cost7(a, c, en, slot7); e().sub_reg(R_BUDGET, R_BUDGET, c); }
-      cache_.release(c);
-    }
-    cache_.release(en);
-    const size_t join = hot_.size();
-    const RegCache::State s1 = cache_.save();
-    if (fast) {
-      cold_begin({});
-      fm_cold_walk(a, en, patch, !load, ~size_t{0});
-      cur_ = &hot_;
-    }
-    cold_begin(fail);
-    if (f != 0xFF) e().msr_apsr_nzcvq(f);
-    cache_.restore(s0);
-    cache_.writeback();
-    emit_slow_args(a, load ? 0xFF : data);
-    if (load && !a9_) {
-      e().mov_imm(SCRATCH3, pc_ + (thumb_ ? 4 : 8));
-      e().str(SCRATCH3, R_CTX, off_reg(15));
-    }
-    if (!load && ftime && hdst == 0xFF) {
-      const u32 _fc = charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1);
-      e().mov_imm(0, _fc);
-      call_stub(nf ? rt().slow_store_poll_nf[sz] : rt().slow_store_poll[sz]);
-      e().word(make_key(pc_ + step(), thumb_));
-    } else {
-      call_stub(load ? (nf ? rt().slow_load_nf[sz] : rt().slow_load[sz])
-                     : (nf ? rt().slow_store_nf[sz] : rt().slow_store[sz]));
-      if (load) {
-        emit_load_post(m, 0, 1, 2);
-        if (hdst != 0xFF) e().push(0x3);
-        else if (const u32 h = pinned_host(rd); h != 0xFF) e().mov(h, 0); else e().str(0, R_CTX, off_reg(rd));
-      }
-      if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
-      else if (!const_cost) {
-        if (a9_) { emit_data_cost(1, 2, 3, word, false, !load); emit_charge(2, 1, 3, SCRATCH4, cdi); }
-        else { emit_cost7(1, 2, 3, slot7); e().sub_reg(R_BUDGET, R_BUDGET, 2); }
-      }
-      if (hdst == 0xFF) {
-        call_stub(rt().poll);
-        e().word(make_key(pc_ + step(), thumb_));
-      }
-    }
-    cache_.restore(s1);
-    if (ftime && hdst == 0xFF) {
-      u32 _keep = 0u;
-      const u32 _phd = load ? pinned_host(rd) : 0xFFu;
-      for (u32 _s = 0; _s < RegCache::NSLOT; ++_s) {
-        const u32 _h = RegCache::HOST[_s], _g = s1.slots[_s].guest;
-        if (_g != RegCache::NONE && _g == s0.slots[_s].guest && !(load && (_g == rd || _h == _phd))) {
-          if ((_h >= 4u && _h <= 11u && _h != SCRATCH1 && _h != SCRATCH2 && _h != SCRATCH3) || _h == SCRATCH4) _keep |= (1u << _h);
-          else if (!load) {
-            if ((_h == SCRATCH1 && a == 1) || (_h == SCRATCH2 && data == 2) || (_h == SCRATCH3 && !(a == 2 && data == 1))) _keep |= (1u << _h);
-          }
-        }
-      }
-      cache_.reload_except(_keep);
-    } else {
-      cache_.reload();
-    }
-    if (hdst != 0xFF) { e().pop(1u << hdst); e().pop(1u << a); }
-    cold_end_jump(join);
-  }'''
+              const bool fast = fm_fast();
+              const u32 f = fast ? 0xFFu : flags_begin();
+              const u32 en = cache_.temp();
+              const RegCache::State s0 = cache_.save();
+              std::vector<size_t> fail;
+              size_t patch = 0;
+              if (fast) patch = fm_region(a, en);
+              else {
+                e().eor_imm(en, a, 0x04000000u);
+                e().cmp_imm(en, !load ? 0x02000000u : 0x01000000u);
+                fail.push_back(e().b_fwd(CC));
+                emit_entry_load(a, en);
+                if (!load) { e().tst_imm(en, 0xC0000000u); fail.push_back(e().b_fwd(NE)); }
+                e().dp_reg(MOV, true, en, 0, en, LSL, 2);
+                fail.push_back(e().b_fwd(EQ));
+                flags_end(f);
+              }
+              e().add_reg(en, en, a);
+              u32 d = 0;
+              if (load) d = hdst != 0xFF ? hdst : cache_.write(rd, false);
+              auto site = [&] { if (fast) fm_fault_here(); };
+              switch (m) {
+              case Mem::Ld32:
+                if (!ea_aligned32_) e().and_imm(en, en, ~3u);
+                site();
+                e().ldr(d, en, 0);
+                if (!ea_aligned32_) { e().lsl_imm(en, a, 3); e().ror_reg(d, d, en); }
+                break;
+              case Mem::Ld16:
+                e().and_imm(en, en, ~1u); site(); e().ldrh(d, en, 0);
+                if (!a9_) { e().and_imm(en, a, 1); e().lsl_imm(en, en, 3); e().ror_reg(d, d, en); }
+                break;
+              case Mem::Ld8:  site(); e().ldrb(d, en, 0); break;
+              case Mem::Ld8S: site(); e().ldrsb(d, en, 0); break;
+              case Mem::Ld16S:
+                e().and_imm(en, en, ~1u); site(); e().ldrsh(d, en, 0);
+                if (!a9_) { e().and_imm(en, a, 1); e().lsl_imm(en, en, 3); e().asr_reg(d, d, en); }
+                break;
+              case Mem::St32: e().and_imm(en, en, ~3u); site(); e().str(data, en, 0); break;
+              case Mem::St16: e().and_imm(en, en, ~1u); site(); e().strh(data, en, 0); break;
+              case Mem::St8:  site(); e().strb(data, en, 0); break;
+              }
+              if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
+              else if (!const_cost) {
+                const u32 c = cache_.temp();
+                if (a9_) { emit_data_cost(a, c, en, word, false, !load); emit_charge(c, a, en, en, cdi); }
+                else { emit_cost7(a, c, en, slot7); e().sub_reg(R_BUDGET, R_BUDGET, c); }
+                cache_.release(c);
+              }
+              cache_.release(en);
+              const size_t join = hot_.size();
+              const RegCache::State s1 = cache_.save();
+              if (fast) {
+                cold_begin({});
+                fm_cold_walk(a, en, patch, !load, ~size_t{0});
+                cur_ = &hot_;
+              }
+              cold_begin(fail);
+              if (f != 0xFF) e().msr_apsr_nzcvq(f);
+              cache_.restore(s0);
+              cache_.writeback();
+              emit_slow_args(a, load ? 0xFF : data);
+              if (load && !a9_) {
+                e().mov_imm(SCRATCH3, pc_ + (thumb_ ? 4 : 8));
+                e().str(SCRATCH3, R_CTX, off_reg(15));
+              }
+              if (!load && ftime && hdst == 0xFF) {
+                const u32 _fc = charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1);
+                e().mov_imm(0, _fc);
+                call_stub(nf ? rt().slow_store_poll_nf[sz] : rt().slow_store_poll[sz]);
+                e().word(make_key(pc_ + step(), thumb_));
+              } else {
+                call_stub(load ? (nf ? rt().slow_load_nf[sz] : rt().slow_load[sz])
+                               : (nf ? rt().slow_store_nf[sz] : rt().slow_store[sz]));
+                if (load) {
+                  emit_load_post(m, 0, 1, 2);
+                  if (hdst != 0xFF) e().push(0x3);
+                  else if (const u32 h = pinned_host(rd); h != 0xFF) e().mov(h, 0); else e().str(0, R_CTX, off_reg(rd));
+                }
+                if (ftime) charge_now(charge_as_ >= 0 ? static_cast<u32>(charge_as_) : fast_cost(1));
+                else if (!const_cost) {
+                  if (a9_) { emit_data_cost(1, 2, 3, word, false, !load); emit_charge(2, 1, 3, SCRATCH4, cdi); }
+                  else { emit_cost7(1, 2, 3, slot7); e().sub_reg(R_BUDGET, R_BUDGET, 2); }
+                }
+                if (hdst == 0xFF) {
+                  call_stub(rt().poll);
+                  e().word(make_key(pc_ + step(), thumb_));
+                }
+              }
+              cache_.restore(s1);
+              if (ftime && hdst == 0xFF) {
+                u32 _keep = 0u;
+                const u32 _phd = load ? pinned_host(rd) : 0xFFu;
+                for (u32 _s = 0; _s < RegCache::NSLOT; ++_s) {
+                  const u32 _h = RegCache::HOST[_s], _g = s1.slots[_s].guest;
+                  if (_g != RegCache::NONE && _g == s0.slots[_s].guest && !(load && (_g == rd || _h == _phd))) {
+                    if ((_h >= 4u && _h <= 11u && _h != SCRATCH1 && _h != SCRATCH2 && _h != SCRATCH3) || _h == SCRATCH4) _keep |= (1u << _h);
+                    else if (!load) {
+                      if ((_h == SCRATCH1 && a == 1) || (_h == SCRATCH2 && data == 2) || (_h == SCRATCH3 && !(a == 2 && data == 1))) _keep |= (1u << _h);
+                    }
+                  }
+                }
+                cache_.reload_except(_keep);
+              } else {
+                cache_.reload();
+              }
+              if (hdst != 0xFF) { e().pop(1u << hdst); e().pop(1u << a); }
+              cold_end_jump(join);
+            }'''
           tr_txt = tr_txt[:m_es.start()] + new_emit_single + tr_txt[es_close + 1:]
 
           m_ea = re.search(r"u32\s+emit_ea\s*\([^)]*\)\s*\{", tr_txt)
           assert m_ea
           _, ea_close = span_block(tr_txt, m_ea.end())
           new_emit_ea = '''u32 emit_ea(u32 rn, bool off_imm, u32 off_val, u32 off_host, Shift sh, u32 amt, bool pre, bool up, bool wb, u32& data, u32 rm_guest = 0xFF) {
-    u32 b_val = 0, o_val = 0;
-    const bool b_kn = (rn == 15) ? (b_val = pc_ + 8u, true) : cache_.get_known(rn, b_val);
-    bool o_kn = false;
-    if (off_imm) { o_val = off_val; o_kn = true; }
-    else if (rm_guest < 15 && cache_.get_known(rm_guest, o_val) && sh == LSL) { o_val = amt ? (o_val << amt) : o_val; o_kn = true; }
-    const u32 base = reg_read(rn, pc_ + 8);
-    const u32 a = cache_.temp();
-    auto addoff = [&](u32 dst, u32 src) {
-      if (off_imm) { if (up) e().add_imm(dst, src, off_val, dst); else e().sub_imm(dst, src, off_val, dst); }
-      else e().dp_reg(up ? ADD : SUB, false, dst, src, off_host, sh, amt);
-    };
-    if (pre) addoff(a, base); else e().mov(a, base);
-    if (wb) {
-      if (data != 0xFF && data == base) { const u32 t = cache_.temp(); e().mov(t, data); data = t; }
-      const u32 w = cache_.write(rn, false);
-      if (pre) e().mov(w, a); else addoff(w, a);
-      cache_.unlock(w);
-      if (cond_ == AL && b_kn && o_kn && rn < 15) cache_.set_known(rn, up ? (b_val + o_val) : (b_val - o_val));
-    }
-    if (b_kn && (o_kn || !pre)) {
-      ea_known_ = true;
-      ea_addr_ = pre ? (up ? (b_val + o_val) : (b_val - o_val)) : b_val;
-      ea_aligned32_ = ((ea_addr_ & 3u) == 0u);
-    } else {
-      ea_known_ = false;
-      ea_aligned32_ = false;
-    }
-    if (rn != 15 && base != data) cache_.unlock(base);
-    if (!off_imm && off_host != data) cache_.unlock(off_host);
-    return a;
-  }'''
+              u32 b_val = 0, o_val = 0;
+              const bool b_kn = (rn == 15) ? (b_val = pc_ + 8u, true) : cache_.get_known(rn, b_val);
+              bool o_kn = false;
+              if (off_imm) { o_val = off_val; o_kn = true; }
+              else if (rm_guest < 15 && cache_.get_known(rm_guest, o_val) && sh == LSL) { o_val = amt ? (o_val << amt) : o_val; o_kn = true; }
+              const u32 base = reg_read(rn, pc_ + 8);
+              const u32 a = cache_.temp();
+              auto addoff = [&](u32 dst, u32 src) {
+                if (off_imm) { if (up) e().add_imm(dst, src, off_val, dst); else e().sub_imm(dst, src, off_val, dst); }
+                else e().dp_reg(up ? ADD : SUB, false, dst, src, off_host, sh, amt);
+              };
+              if (pre) addoff(a, base); else e().mov(a, base);
+              if (wb) {
+                if (data != 0xFF && data == base) { const u32 t = cache_.temp(); e().mov(t, data); data = t; }
+                const u32 w = cache_.write(rn, false);
+                if (pre) e().mov(w, a); else addoff(w, a);
+                cache_.unlock(w);
+                if (cond_ == AL && b_kn && o_kn && rn < 15) cache_.set_known(rn, up ? (b_val + o_val) : (b_val - o_val));
+              }
+              if (b_kn && (o_kn || !pre)) {
+                ea_known_ = true;
+                ea_addr_ = pre ? (up ? (b_val + o_val) : (b_val - o_val)) : b_val;
+                ea_aligned32_ = ((ea_addr_ & 3u) == 0u);
+              } else {
+                ea_known_ = false;
+                ea_aligned32_ = false;
+              }
+              if (rn != 15 && base != data) cache_.unlock(base);
+              if (!off_imm && off_host != data) cache_.unlock(off_host);
+              return a;
+            }'''
           tr_txt = tr_txt[:m_ea.start()] + new_emit_ea + tr_txt[ea_close + 1:]
 
           m_als = re.search(r"void\s+Translator::arm_ldr_str\s*\(\s*u32\s+instr\s*,\s*AOp\s+op\s*\)\s*\{", tr_txt)
           assert m_als
           _, als_close = span_block(tr_txt, m_als.end())
           new_arm_ldr_str = '''void Translator::arm_ldr_str(u32 instr, AOp op) {
-  const bool l = instr & (1u << 20), b = instr & (1u << 22);
-  const bool p = instr & (1u << 24), u = instr & (1u << 23), w = instr & (1u << 21);
-  const u32 rn = (instr >> 16) & 0xF, rd = (instr >> 12) & 0xF;
-  const bool writeback = !p || w;
-  if (l && !b && op == AOp::LdrStrImm && rn == 15 && !writeback) {
-    const u32 addr = u ? pc_ + 8u + (instr & 0xFFFu) : pc_ + 8u - (instr & 0xFFFu);
-    u32 lit_val = 0u;
-    if (rd < 15 && try_fold_pc_literal(addr, lit_val)) {
-      if (a9_) note_dep(addr, mem::Timing::RETIME_DATA);
-      if (g_fast_timing) add_pending(fast_cost(1));
-      else add_pending(const_charge(cpu_.timing9[addr >> 12][2]));
-      const u32 hd = cache_.write(rd, false);
-      e().mov_imm(hd, lit_val);
-      if ((instr >> 28) == 0xEu) cache_.set_known(rd, lit_val);
-      return;
-    }
-  }
-  u32 data = 0xFF;
-  if (!l) data = rd == 15 ? pc_const(pc_ + 12) : cache_.read(rd);
-  u32 a;
-  if (op == AOp::LdrStrImm) a = emit_ea(rn, true, instr & 0xFFF, 0, LSL, 0, p, u, writeback, data);
-  else a = emit_ea(rn, false, 0, cache_.read(instr & 0xF), static_cast<Shift>((instr >> 5) & 3), (instr >> 7) & 0x1F, p, u, writeback, data, instr & 0xF);
-  int const_nd = -1;
-  if (l && a9_ && !b && op == AOp::LdrStrImm && rn == 15 && !writeback) {
-    const u32 addr = u ? pc_ + 8 + (instr & 0xFFF) : pc_ + 8 - (instr & 0xFFF);
-    note_dep(addr, mem::Timing::RETIME_DATA);
-    const_nd = cpu_.timing9[addr >> 12][2];
-    ea_aligned32_ = ((addr & 3u) == 0u);
-  }
-  if (l && rd == 15) {
-    const u32 t = cache_.temp();
-    emit_single(Mem::Ld32, a, 0xFF, 0, true, const_nd, t);
-    emit_branch_indirect(t, a9_, false, 0, 0, true);
-    return;
-  }
-  if (l) emit_single(b ? Mem::Ld8 : Mem::Ld32, a, 0xFF, rd, true, const_nd);
-  else emit_single(b ? Mem::St8 : Mem::St32, a, data, 0, false);
-  cache_.release(a);
-}'''
+            const bool l = instr & (1u << 20), b = instr & (1u << 22);
+            const bool p = instr & (1u << 24), u = instr & (1u << 23), w = instr & (1u << 21);
+            const u32 rn = (instr >> 16) & 0xF, rd = (instr >> 12) & 0xF;
+            const bool writeback = !p || w;
+            if (l && !b && op == AOp::LdrStrImm && rn == 15 && !writeback) {
+              const u32 addr = u ? pc_ + 8u + (instr & 0xFFFu) : pc_ + 8u - (instr & 0xFFFu);
+              u32 lit_val = 0u;
+              if (rd < 15 && try_fold_pc_literal(addr, lit_val)) {
+                if (a9_) note_dep(addr, mem::Timing::RETIME_DATA);
+                if (g_fast_timing) add_pending(fast_cost(1));
+                else add_pending(const_charge(cpu_.timing9[addr >> 12][2]));
+                const u32 hd = cache_.write(rd, false);
+                e().mov_imm(hd, lit_val);
+                if ((instr >> 28) == 0xEu) cache_.set_known(rd, lit_val);
+                return;
+              }
+            }
+            u32 data = 0xFF;
+            if (!l) data = rd == 15 ? pc_const(pc_ + 12) : cache_.read(rd);
+            u32 a;
+            if (op == AOp::LdrStrImm) a = emit_ea(rn, true, instr & 0xFFF, 0, LSL, 0, p, u, writeback, data);
+            else a = emit_ea(rn, false, 0, cache_.read(instr & 0xF), static_cast<Shift>((instr >> 5) & 3), (instr >> 7) & 0x1F, p, u, writeback, data, instr & 0xF);
+            int const_nd = -1;
+            if (l && a9_ && !b && op == AOp::LdrStrImm && rn == 15 && !writeback) {
+              const u32 addr = u ? pc_ + 8 + (instr & 0xFFF) : pc_ + 8 - (instr & 0xFFF);
+              note_dep(addr, mem::Timing::RETIME_DATA);
+              const_nd = cpu_.timing9[addr >> 12][2];
+              ea_aligned32_ = ((addr & 3u) == 0u);
+            }
+            if (l && rd == 15) {
+              const u32 t = cache_.temp();
+              emit_single(Mem::Ld32, a, 0xFF, 0, true, const_nd, t);
+              emit_branch_indirect(t, a9_, false, 0, 0, true);
+              return;
+            }
+            if (l) emit_single(b ? Mem::Ld8 : Mem::Ld32, a, 0xFF, rd, true, const_nd);
+            else emit_single(b ? Mem::St8 : Mem::St32, a, data, 0, false);
+            cache_.release(a);
+          }'''
           tr_txt = tr_txt[:m_als.start()] + new_arm_ldr_str + tr_txt[als_close + 1:]
 
           tr_txt, n_alsh = re.subn(
@@ -1248,83 +1248,83 @@ jobs:
           assert m_tls
           _, tls_close = span_block(tr_txt, m_tls.end())
           new_thumb_ldr_str = '''void Translator::thumb_ldr_str(u16 instr, TOp op) {
-  Mem m;
-  u32 rd;
-  int const_nd = -1;
-  u32 a;
-  ea_known_ = false;
-  ea_aligned32_ = false;
-  switch (op) {
-  case TOp::LdrPcRel: {
-    rd = (instr >> 8) & 7;
-    const u32 addr = ((pc_ + 4) & ~3u) + ((instr & 0xFF) << 2);
-    u32 lit_val = 0u;
-    if (try_fold_pc_literal(addr, lit_val)) {
-      if (a9_) note_dep(addr, mem::Timing::RETIME_DATA);
-      if (g_fast_timing) add_pending(fast_cost(1));
-      else add_pending(const_charge(cpu_.timing9[addr >> 12][2]));
-      const u32 hd = cache_.write(rd, false);
-      e().mov_imm(hd, lit_val);
-      cache_.set_known(rd, lit_val);
-      return;
-    }
-    a = pc_const(addr);
-    m = Mem::Ld32;
-    ea_known_ = true; ea_addr_ = addr; ea_aligned32_ = true;
-    if (a9_) { note_dep(addr, mem::Timing::RETIME_DATA); const_nd = cpu_.timing9[addr >> 12][2]; }
-    break;
-  }
-  case TOp::LdrStrReg: {
-    const u32 ro = (instr >> 6) & 7, rb = (instr >> 3) & 7;
-    rd = instr & 7;
-    u32 bv = 0, ov = 0;
-    if (cache_.get_known(rb, bv) && cache_.get_known(ro, ov)) { ea_known_ = true; ea_addr_ = bv + ov; ea_aligned32_ = ((ea_addr_ & 3u) == 0u); }
-    const u32 hb = cache_.read(rb), ho = cache_.read(ro);
-    a = cache_.temp();
-    e().add_reg(a, hb, ho);
-    cache_.unlock(hb); cache_.unlock(ho);
-    static const Mem kinds[8] = {Mem::St32, Mem::St16, Mem::St8, Mem::Ld8S, Mem::Ld32, Mem::Ld16, Mem::Ld8, Mem::Ld16S};
-    m = kinds[(instr >> 9) & 7];
-    break;
-  }
-  case TOp::LdrStrImm5: {
-    const u32 rb = (instr >> 3) & 7, imm = (instr >> 6) & 0x1F;
-    rd = instr & 7;
-    const bool l = instr & (1 << 11), b = instr & (1 << 12);
-    const u32 off = b ? imm : imm * 4u;
-    u32 bv = 0;
-    if (cache_.get_known(rb, bv)) { ea_known_ = true; ea_addr_ = bv + off; ea_aligned32_ = ((ea_addr_ & 3u) == 0u); }
-    const u32 hb = cache_.read(rb);
-    a = cache_.temp();
-    e().add_imm(a, hb, off, a);
-    cache_.unlock(hb);
-    m = b ? (l ? Mem::Ld8 : Mem::St8) : (l ? Mem::Ld32 : Mem::St32);
-    break;
-  }
-  case TOp::LdrStrHImm5: {
-    const u32 rb = (instr >> 3) & 7, off = ((instr >> 6) & 0x1Fu) * 2u;
-    rd = instr & 7;
-    u32 bv = 0;
-    if (cache_.get_known(rb, bv)) { ea_known_ = true; ea_addr_ = bv + off; }
-    const u32 hb = cache_.read(rb);
-    a = cache_.temp();
-    e().add_imm(a, hb, off, a);
-    cache_.unlock(hb);
-    m = (instr & (1 << 11)) ? Mem::Ld16 : Mem::St16;
-    break;
-  }
-  default: {
-    rd = (instr >> 8) & 7;
-    a = cache_.temp();
-    e().add_imm(a, pinned_host(13), (instr & 0xFF) * 4, a);
-    m = (instr & (1 << 11)) ? Mem::Ld32 : Mem::St32;
-    break;
-  }
-  }
-  if (is_load(m)) emit_single(m, a, 0xFF, rd, true, const_nd);
-  else emit_single(m, a, cache_.read(rd), 0, false);
-  cache_.release(a);
-}'''
+            Mem m;
+            u32 rd;
+            int const_nd = -1;
+            u32 a;
+            ea_known_ = false;
+            ea_aligned32_ = false;
+            switch (op) {
+            case TOp::LdrPcRel: {
+              rd = (instr >> 8) & 7;
+              const u32 addr = ((pc_ + 4) & ~3u) + ((instr & 0xFF) << 2);
+              u32 lit_val = 0u;
+              if (try_fold_pc_literal(addr, lit_val)) {
+                if (a9_) note_dep(addr, mem::Timing::RETIME_DATA);
+                if (g_fast_timing) add_pending(fast_cost(1));
+                else add_pending(const_charge(cpu_.timing9[addr >> 12][2]));
+                const u32 hd = cache_.write(rd, false);
+                e().mov_imm(hd, lit_val);
+                cache_.set_known(rd, lit_val);
+                return;
+              }
+              a = pc_const(addr);
+              m = Mem::Ld32;
+              ea_known_ = true; ea_addr_ = addr; ea_aligned32_ = true;
+              if (a9_) { note_dep(addr, mem::Timing::RETIME_DATA); const_nd = cpu_.timing9[addr >> 12][2]; }
+              break;
+            }
+            case TOp::LdrStrReg: {
+              const u32 ro = (instr >> 6) & 7, rb = (instr >> 3) & 7;
+              rd = instr & 7;
+              u32 bv = 0, ov = 0;
+              if (cache_.get_known(rb, bv) && cache_.get_known(ro, ov)) { ea_known_ = true; ea_addr_ = bv + ov; ea_aligned32_ = ((ea_addr_ & 3u) == 0u); }
+              const u32 hb = cache_.read(rb), ho = cache_.read(ro);
+              a = cache_.temp();
+              e().add_reg(a, hb, ho);
+              cache_.unlock(hb); cache_.unlock(ho);
+              static const Mem kinds[8] = {Mem::St32, Mem::St16, Mem::St8, Mem::Ld8S, Mem::Ld32, Mem::Ld16, Mem::Ld8, Mem::Ld16S};
+              m = kinds[(instr >> 9) & 7];
+              break;
+            }
+            case TOp::LdrStrImm5: {
+              const u32 rb = (instr >> 3) & 7, imm = (instr >> 6) & 0x1F;
+              rd = instr & 7;
+              const bool l = instr & (1 << 11), b = instr & (1 << 12);
+              const u32 off = b ? imm : imm * 4u;
+              u32 bv = 0;
+              if (cache_.get_known(rb, bv)) { ea_known_ = true; ea_addr_ = bv + off; ea_aligned32_ = ((ea_addr_ & 3u) == 0u); }
+              const u32 hb = cache_.read(rb);
+              a = cache_.temp();
+              e().add_imm(a, hb, off, a);
+              cache_.unlock(hb);
+              m = b ? (l ? Mem::Ld8 : Mem::St8) : (l ? Mem::Ld32 : Mem::St32);
+              break;
+            }
+            case TOp::LdrStrHImm5: {
+              const u32 rb = (instr >> 3) & 7, off = ((instr >> 6) & 0x1Fu) * 2u;
+              rd = instr & 7;
+              u32 bv = 0;
+              if (cache_.get_known(rb, bv)) { ea_known_ = true; ea_addr_ = bv + off; }
+              const u32 hb = cache_.read(rb);
+              a = cache_.temp();
+              e().add_imm(a, hb, off, a);
+              cache_.unlock(hb);
+              m = (instr & (1 << 11)) ? Mem::Ld16 : Mem::St16;
+              break;
+            }
+            default: {
+              rd = (instr >> 8) & 7;
+              a = cache_.temp();
+              e().add_imm(a, pinned_host(13), (instr & 0xFF) * 4, a);
+              m = (instr & (1 << 11)) ? Mem::Ld32 : Mem::St32;
+              break;
+            }
+            }
+            if (is_load(m)) emit_single(m, a, 0xFF, rd, true, const_nd);
+            else emit_single(m, a, cache_.read(rd), 0, false);
+            cache_.release(a);
+          }'''
           tr_txt = tr_txt[:m_tls.start()] + new_thumb_ldr_str + tr_txt[tls_close + 1:]
 
           adp_pat = (
