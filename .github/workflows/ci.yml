@@ -1,69 +1,21 @@
-name: VR5 Phase-2B Verify Probe (Test5 Split + FBO Layout + 2D Offload)
+name: VR5 Phase-2C Probe v5 (FBO Layout + Exact VR5 ASM + 2D Speedup & Co-Op)
 
 on:
   workflow_dispatch:
 
 jobs:
-  vr5_deep_dive_v4:
+  vr5_deep_dive_v5:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout Repository (Auto-Recover fs_tex_asm0 if v3 Exists)
-        uses: actions/checkout@v4
-        continue-on-error: true
-
-      - name: Extract Optional VR5 Inline ASM Shader from Repo
+      - name: Generate vr5_verify_probe_v5.c
         run: |
           mkdir -p build_out
-          python3 - << 'EOF_PY'
-          import os, re, subprocess
-
-          header_path = "build_out/embedded_asm.h"
-          found_c_expr = None
-
-          for root, _, files in os.walk("."):
-              parts = root.split(os.sep)
-              if "build_out" in parts or ".git" in parts:
-                  continue
-              for fn in files:
-                  if not fn.endswith((".yml", ".yaml", ".c", ".h")):
-                      continue
-                  p = os.path.join(root, fn)
-                  try:
-                      txt = open(p, "r", encoding="utf-8", errors="ignore").read()
-                  except Exception:
-                      continue
-                  if "fs_tex_asm0" in txt and "tex.bias.stall" in txt:
-                      m = re.search(r'fs_tex_asm0\s*=\s*((?:"(?:\\.|[^"\\])*"\s*)+);', txt, re.S)
-                      if m and "tex.bias.stall" in m.group(1):
-                          cand = m.group(1).strip()
-                          probe = f'const char *s = ({cand});\n'
-                          try:
-                              chk = subprocess.run(["gcc", "-x", "c", "-fsyntax-only", "-"], input=probe, text=True)
-                              ok = (chk.returncode == 0)
-                          except FileNotFoundError:
-                              ok = True
-                          if ok:
-                              found_c_expr = cand
-                              print(f"Recovered valid fs_tex_asm0 from {p}")
-                              break
-              if found_c_expr:
-                  break
-
-          with open(header_path, "w", encoding="utf-8") as out:
-              if found_c_expr:
-                  out.write("#define EMBEDDED_FS_ASM0 (" + found_c_expr + ")\n")
-              else:
-                  out.write("/* No repo fs_tex_asm0 found; runtime /tmp/vr5_deep_probe recovery active */\n")
-          EOF_PY
-
-      - name: Generate vr5_verify_probe.c
-        run: |
-          cat << 'EOF_C' > build_out/vr5_verify_probe.c
-          /* vr5_verify_probe.c
-           * LeapsterGS (NXP3200 / LF2000) VR5 Phase-2B Verification Probe:
-           *   1) Split Test 5: RGB565 Tex vs 16B Compact VBO attribute isolation + CPU thread time
-           *   2) EGL::Memory 256x192 FBO layout, stride, channel order & Y-orientation audit
-           *   3) NDS 2D PPU offload fillrate, OAM sprite batch & 8bpp Palette-LUT shader benchmark
+          cat << 'EOF_C' > build_out/vr5_verify_probe_v5.c
+          /* vr5_verify_probe_v5.c
+           * LeapsterGS (NXP3200 / LF2000) VR5 Phase-2C Hardware Probe:
+           *   1) Bulletproof EGL::Memory 256x192 FBO Layout, Stride, Y-Flip & VFP-64B Single-Pass Verify
+           *   2) Exact Inline VR5 ASM (fs_tex_asm0) + Dynamic VBO Streaming (32B Float vs 16B Compact)
+           *   3) Breaking the 2D Fillrate Wall: 0-Branch ASM 2D/Pal8 Shaders, Early-Z & Asymmetric Co-Op
            */
           #define _GNU_SOURCE
           #include <stdio.h>
@@ -73,11 +25,6 @@ jobs:
           #include <time.h>
           #include <dlfcn.h>
           #include <sys/stat.h>
-
-          #include "embedded_asm.h"
-          #ifndef EMBEDDED_FS_ASM0
-          #define EMBEDDED_FS_ASM0 NULL
-          #endif
 
           /* ---- Minimal Self-Contained EGL / GLES2 Types & Constants ---- */
           typedef int32_t  EGLint;
@@ -97,6 +44,7 @@ jobs:
           typedef unsigned int   GLuint;
           typedef float          GLfloat;
           typedef char           GLchar;
+          typedef intptr_t       GLintptr;
           typedef intptr_t       GLsizeiptr;
 
           #define EGL_DEFAULT_DISPLAY         ((EGLNativeDisplayType)0)
@@ -105,6 +53,7 @@ jobs:
           #define EGL_RED_SIZE                0x3024
           #define EGL_GREEN_SIZE              0x3023
           #define EGL_BLUE_SIZE               0x3022
+          #define EGL_DEPTH_SIZE              0x3025
           #define EGL_SURFACE_TYPE            0x3033
           #define EGL_PBUFFER_BIT             0x0001
           #define EGL_WINDOW_BIT              0x0004
@@ -117,8 +66,10 @@ jobs:
 
           #define GL_FALSE                    0
           #define GL_TRUE                     1
+          #define GL_DEPTH_BUFFER_BIT         0x00000100
           #define GL_COLOR_BUFFER_BIT         0x00004000
           #define GL_TRIANGLES                0x0004
+          #define GL_LESS                     0x0201
           #define GL_SRC_ALPHA                0x0302
           #define GL_ONE_MINUS_SRC_ALPHA      0x0303
           #define GL_CULL_FACE                0x0B44
@@ -153,7 +104,10 @@ jobs:
           #define GL_COMPILE_STATUS           0x8B81
           #define GL_LINK_STATUS              0x8B82
           #define GL_FRAMEBUFFER              0x8D40
+          #define GL_RENDERBUFFER             0x8D41
+          #define GL_DEPTH_COMPONENT16        0x81A5
           #define GL_COLOR_ATTACHMENT0        0x8CE0
+          #define GL_DEPTH_ATTACHMENT         0x8D00
           #define GL_FRAMEBUFFER_COMPLETE     0x8CD5
 
           /* ---- Dynamically Resolved Function Pointers ---- */
@@ -164,15 +118,20 @@ jobs:
           static EGLSurface (*p_eglCreateWindowSurface)(EGLDisplay, EGLConfig, EGLNativeWindowType, const EGLint*);
           static EGLContext (*p_eglCreateContext)(EGLDisplay, EGLConfig, EGLContext, const EGLint*);
           static EGLBoolean (*p_eglMakeCurrent)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+          static EGLContext (*p_eglGetCurrentContext)(void);
 
           static void   (*p_glViewport)(GLint, GLint, GLsizei, GLsizei);
           static void   (*p_glScissor)(GLint, GLint, GLsizei, GLsizei);
           static void   (*p_glClearColor)(GLfloat, GLfloat, GLfloat, GLfloat);
+          static void   (*p_glClearDepthf)(GLfloat);
           static void   (*p_glClear)(GLbitfield);
           static void   (*p_glEnable)(GLenum);
           static void   (*p_glDisable)(GLenum);
+          static void   (*p_glDepthFunc)(GLenum);
+          static void   (*p_glDepthMask)(GLboolean);
           static void   (*p_glBlendFunc)(GLenum, GLenum);
           static void   (*p_glPixelStorei)(GLenum, GLint);
+          static void   (*p_glFlush)(void);
           static void   (*p_glFinish)(void);
           static void   (*p_glReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
 
@@ -194,6 +153,7 @@ jobs:
           static void   (*p_glGenBuffers)(GLsizei, GLuint*);
           static void   (*p_glBindBuffer)(GLenum, GLuint);
           static void   (*p_glBufferData)(GLenum, GLsizeiptr, const void*, GLenum);
+          static void   (*p_glBufferSubData)(GLenum, GLintptr, GLsizeiptr, const void*);
           static void   (*p_glEnableVertexAttribArray)(GLuint);
           static void   (*p_glDisableVertexAttribArray)(GLuint);
           static void   (*p_glVertexAttribPointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void*);
@@ -208,10 +168,36 @@ jobs:
           static void   (*p_glGenFramebuffers)(GLsizei, GLuint*);
           static void   (*p_glBindFramebuffer)(GLenum, GLuint);
           static void   (*p_glFramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
+          static void   (*p_glGenRenderbuffers)(GLsizei, GLuint*);
+          static void   (*p_glBindRenderbuffer)(GLenum, GLuint);
+          static void   (*p_glRenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
+          static void   (*p_glFramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
           static GLenum (*p_glCheckFramebufferStatus)(GLenum);
 
-          static void *(*p_CurrentContext)(void);
           static void *(*p_FBU_GetMemory)(void *fbu_this);
+          static EGLContext g_created_ctx = EGL_NO_CONTEXT;
+
+          /* ---- VFPv3-D16 64-Byte Burst Copy (Cortex-A9 Safe, No NEON) ---- */
+          static void vfp_burst_copy_64b(void *dst, const void *src, size_t nbytes) {
+          #if defined(__arm__)
+              size_t chunks = nbytes / 64;
+              const uint8_t *s = (const uint8_t *)src;
+              uint8_t *d = (uint8_t *)dst;
+              while (chunks--) {
+                  __asm__ volatile (
+                      "vldmia %[s]!, {d0-d7}\n\t"
+                      "vstmia %[d]!, {d0-d7}\n\t"
+                      : [s] "+r" (s), [d] "+r" (d)
+                      :
+                      : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "memory"
+                  );
+              }
+              size_t rem = nbytes & 63;
+              if (rem) memcpy(d, s, rem);
+          #else
+              memcpy(dst, src, nbytes);
+          #endif
+          }
 
           /* ---- Timing & Setup Helpers ---- */
           static double now_ms(clockid_t cid) {
@@ -268,38 +254,7 @@ jobs:
               return p;
           }
 
-          static char *recover_asm_shader(const char *bin_path) {
-              FILE *fp = fopen(bin_path, "rb");
-              if (!fp) return NULL;
-              if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return NULL; }
-              long sz = ftell(fp);
-              if (sz <= 0 || sz > 4 * 1024 * 1024) { fclose(fp); return NULL; }
-              rewind(fp);
-              char *buf = (char *)malloc((size_t)sz + 1);
-              if (!buf) { fclose(fp); return NULL; }
-              size_t rd = fread(buf, 1, (size_t)sz, fp);
-              fclose(fp);
-              buf[rd] = '\0';
-
-              const char *needle = "tex.bias.stall";
-              char *hit = (char *)memmem(buf, rd, needle, strlen(needle));
-              if (!hit) { free(buf); return NULL; }
-
-              char *start = hit;
-              while (start > buf && *(start - 1) != '\0' && (hit - start) < 4096) {
-                  start--;
-              }
-              size_t slen = strnlen(start, 4096);
-              char *out = NULL;
-              if (slen > 20 && slen < 4096 && strstr(start, "main")) {
-                  out = (char *)malloc(slen + 1);
-                  if (out) memcpy(out, start, slen + 1);
-              }
-              free(buf);
-              return out;
-          }
-
-          static GLuint build_program(const char *vs_src, const char *fs_src, int quiet_fail) {
+          static GLuint build_program(const char *tag, const char *vs_src, const char *fs_src, int quiet_fail) {
               GLint ok = 0;
               char log[512];
 
@@ -309,7 +264,7 @@ jobs:
               p_glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
               if (!ok) {
                   p_glGetShaderInfoLog(vs, sizeof(log), NULL, log);
-                  if (!quiet_fail) fprintf(stderr, "VS compile error:\n%s\n", log);
+                  if (!quiet_fail) fprintf(stderr, "  [%s] VS compile error:\n%s\n", tag, log);
                   return 0;
               }
 
@@ -319,7 +274,7 @@ jobs:
               p_glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
               if (!ok) {
                   p_glGetShaderInfoLog(fs, sizeof(log), NULL, log);
-                  if (!quiet_fail) fprintf(stderr, "FS compile error:\n%s\n", log);
+                  if (!quiet_fail) fprintf(stderr, "  [%s] FS compile error:\n%s\n", tag, log);
                   return 0;
               }
 
@@ -333,12 +288,167 @@ jobs:
               p_glGetProgramiv(prog, GL_LINK_STATUS, &ok);
               if (!ok) {
                   p_glGetProgramInfoLog(prog, sizeof(log), NULL, log);
-                  if (!quiet_fail) fprintf(stderr, "Program link error:\n%s\n", log);
+                  if (!quiet_fail) fprintf(stderr, "  [%s] Link error:\n%s\n", tag, log);
                   return 0;
               }
               return prog;
           }
 
+          /* ---- Crash-Proof /proc/self/maps VMA & Heap EGL::Memory Auto-Resolver ---- */
+          typedef struct {
+              uintptr_t start;
+              uintptr_t end;
+              char      perms[8];
+              char      path[128];
+          } VmaEntry;
+
+          #define MAX_VMAS 512
+          static VmaEntry g_vmas[MAX_VMAS];
+          static int      g_nvmas = 0;
+
+          static void refresh_vmas(void) {
+              g_nvmas = 0;
+              FILE *fp = fopen("/proc/self/maps", "r");
+              if (!fp) return;
+              char line[384];
+              while (fgets(line, sizeof(line), fp) && g_nvmas < MAX_VMAS) {
+                  unsigned long s = 0, e = 0;
+                  char perms[8] = {0}, path[128] = {0};
+                  int n = sscanf(line, "%lx-%lx %7s %*s %*s %*s %127[^\n]", &s, &e, perms, path);
+                  if (n >= 3) {
+                      g_vmas[g_nvmas].start = (uintptr_t)s;
+                      g_vmas[g_nvmas].end   = (uintptr_t)e;
+                      snprintf(g_vmas[g_nvmas].perms, sizeof(g_vmas[g_nvmas].perms), "%s", perms);
+                      snprintf(g_vmas[g_nvmas].path,  sizeof(g_vmas[g_nvmas].path),  "%s", (n >= 4) ? path : "");
+                      g_nvmas++;
+                  }
+              }
+              fclose(fp);
+          }
+
+          static int is_readable_range(uintptr_t addr, size_t len) {
+              if (addr < 0x1000 || (addr + len) < addr) return 0;
+              for (int i = 0; i < g_nvmas; i++) {
+                  if (g_vmas[i].perms[0] == 'r' &&
+                      g_vmas[i].perms[3] != 's' &&
+                      strstr(g_vmas[i].path, "/dev/") == NULL &&
+                      addr >= g_vmas[i].start && (addr + len) <= g_vmas[i].end) {
+                      return 1;
+                  }
+              }
+              return 0;
+          }
+
+          static int is_valid_surface_vma(uintptr_t addr, size_t len) {
+              if (addr < 0x1000 || (addr + len) < addr) return 0;
+              for (int i = 0; i < g_nvmas; i++) {
+                  if (g_vmas[i].perms[0] == 'r' &&
+                      addr >= g_vmas[i].start && (addr + len) <= g_vmas[i].end) {
+                      return 1;
+                  }
+              }
+              return 0;
+          }
+
+          static int surface_has_nonzero(const void *virt, uint32_t sz) {
+              const volatile uint32_t *p = (const volatile uint32_t *)virt;
+              uint32_t words = sz / 4;
+              for (uint32_t i = 0; i < words; i += 64) {
+                  if (p[i] != 0) return 1;
+              }
+              return 0;
+          }
+
+          typedef struct {
+              void    *mem_obj;
+              uint32_t size;
+              void    *virt;
+              uint32_t phys;
+              char     how[96];
+          } VR5MemInfo;
+
+          static int validate_egl_memory_cand(void *mem, uint32_t expected_size, VR5MemInfo *out, const char *how) {
+              uintptr_t m = (uintptr_t)mem;
+              if ((m & 3) != 0 || !is_readable_range(m, 0x28)) return 0;
+              uint32_t sz   = *(uint32_t *)((char *)mem + 0x1c);
+              void    *virt = *(void    **)((char *)mem + 0x20);
+              uint32_t phys = *(uint32_t *)((char *)mem + 0x24);
+              if (sz != expected_size) return 0;
+              if (phys < 0x80000000u || phys >= 0x88000000u) return 0;
+              if (!is_valid_surface_vma((uintptr_t)virt, sz)) return 0;
+              if (!surface_has_nonzero(virt, sz)) return 0;
+
+              out->mem_obj = mem;
+              out->size    = sz;
+              out->virt    = virt;
+              out->phys    = phys;
+              snprintf(out->how, sizeof(out->how), "%s", how);
+              return 1;
+          }
+
+          static int resolve_bound_fbo_memory(uint32_t expected_size, VR5MemInfo *out) {
+              memset(out, 0, sizeof(*out));
+              refresh_vmas();
+
+              void *ctx = p_eglGetCurrentContext ? (void *)p_eglGetCurrentContext() : (void *)g_created_ctx;
+              if (!ctx) ctx = (void *)g_created_ctx;
+
+              /* 1) Direct eglGetCurrentContext() + 0x6b8 inline & deref */
+              if (ctx && is_readable_range((uintptr_t)ctx, 0x700)) {
+                  if (p_FBU_GetMemory) {
+                      void *m1 = p_FBU_GetMemory((char *)ctx + 0x6b8);
+                      if (validate_egl_memory_cand(m1, expected_size, out, "eglGetCurrentContext()+0x6b8 -> GetMemory()"))
+                          return 0;
+                  }
+                  void *m_inline = *(void **)((char *)ctx + 0x6b8 + 0x2c);
+                  if (validate_egl_memory_cand(m_inline, expected_size, out, "*(ctx + 0x6b8 + 0x2c)"))
+                      return 0;
+
+                  void *fbu_ptr = *(void **)((char *)ctx + 0x6b8);
+                  if (is_readable_range((uintptr_t)fbu_ptr, 0x40)) {
+                      void *m2 = *(void **)((char *)fbu_ptr + 0x2c);
+                      if (validate_egl_memory_cand(m2, expected_size, out, "*(*(ctx + 0x6b8) + 0x2c)"))
+                          return 0;
+                  }
+
+                  /* 2) Scan ctx[0..0x1000] for active FBO EGL::Memory pointer chain */
+                  for (uint32_t off = 0; off <= 0x1000; off += 4) {
+                      if (!is_readable_range((uintptr_t)ctx + off, 0x30)) break;
+                      void *cand_direct = *(void **)((char *)ctx + off);
+                      char tag[96];
+                      snprintf(tag, sizeof(tag), "*(ctx + 0x%x)", off);
+                      if (validate_egl_memory_cand(cand_direct, expected_size, out, tag))
+                          return 0;
+
+                      if (is_readable_range((uintptr_t)cand_direct, 0x34)) {
+                          void *cand_sub = *(void **)((char *)cand_direct + 0x2c);
+                          snprintf(tag, sizeof(tag), "*(*(ctx + 0x%x) + 0x2c)", off);
+                          if (validate_egl_memory_cand(cand_sub, expected_size, out, tag))
+                              return 0;
+                      }
+                  }
+              }
+
+              /* 3) Guaranteed Heap Signature Scan for EGL::Memory { +0x1c=size, +0x20=virt, +0x24=0x8xxxxxxx } */
+              for (int i = 0; i < g_nvmas; i++) {
+                  if (g_vmas[i].perms[0] != 'r' || g_vmas[i].perms[1] != 'w' || g_vmas[i].perms[3] == 's')
+                      continue;
+                  if (strstr(g_vmas[i].path, "/dev/") != NULL)
+                      continue;
+                  size_t vlen = g_vmas[i].end - g_vmas[i].start;
+                  if (vlen < 0x30 || vlen > 32 * 1024 * 1024)
+                      continue;
+                  for (uintptr_t p = g_vmas[i].start; p + 0x28 <= g_vmas[i].end; p += 4) {
+                      if (*(uint32_t *)(p + 0x1c) == expected_size) {
+                          if (validate_egl_memory_cand((void *)p, expected_size, out, "heap-scan EGL::Memory signature"))
+                              return 0;
+                      }
+                  }
+              }
+              return -1;
+          }
+
+          /* ---- FBO & Texture Helpers ---- */
           static GLuint make_checker_tex(int w, int h, int is_rgb565) {
               GLuint tex = 0;
               p_glGenTextures(1, &tex);
@@ -351,27 +461,23 @@ jobs:
 
               if (is_rgb565) {
                   uint16_t *pix = (uint16_t *)malloc((size_t)w * (size_t)h * 2);
-                  for (int y = 0; y < h; y++) {
-                      for (int x = 0; x < w; x++) {
+                  for (int y = 0; y < h; y++)
+                      for (int x = 0; x < w; x++)
                           pix[y * w + x] = ((x ^ y) & 8) ? 0xF81Fu : 0x07E0u;
-                      }
-                  }
                   p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, pix);
                   free(pix);
               } else {
                   uint32_t *pix = (uint32_t *)malloc((size_t)w * (size_t)h * 4);
-                  for (int y = 0; y < h; y++) {
-                      for (int x = 0; x < w; x++) {
+                  for (int y = 0; y < h; y++)
+                      for (int x = 0; x < w; x++)
                           pix[y * w + x] = ((x ^ y) & 8) ? 0xFFFF00FFu : 0xFF00FF00u;
-                      }
-                  }
                   p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pix);
                   free(pix);
               }
               return tex;
           }
 
-          static void make_fbo(int w, int h, int is_rgb565, GLuint *out_fbo, GLuint *out_tex) {
+          static void make_fbo(int w, int h, int is_rgb565, int with_depth, GLuint *out_fbo, GLuint *out_tex) {
               GLuint tex = 0, fbo = 0;
               p_glGenTextures(1, &tex);
               p_glBindTexture(GL_TEXTURE_2D, tex);
@@ -387,95 +493,22 @@ jobs:
               p_glGenFramebuffers(1, &fbo);
               p_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
               p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+
+              if (with_depth) {
+                  GLuint rbo = 0;
+                  p_glGenRenderbuffers(1, &rbo);
+                  p_glBindRenderbuffer(GL_RENDERBUFFER, rbo);
+                  p_glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+                  p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rbo);
+              }
+
               GLenum st = p_glCheckFramebufferStatus(GL_FRAMEBUFFER);
               if (st != GL_FRAMEBUFFER_COMPLETE) {
-                  fprintf(stderr, "FAIL FBO incomplete (status=0x%x, rgb565=%d)\n", st, is_rgb565);
+                  fprintf(stderr, "FAIL FBO incomplete (status=0x%x, rgb565=%d, depth=%d)\n", st, is_rgb565, with_depth);
                   exit(1);
               }
               *out_fbo = fbo;
               *out_tex = tex;
-          }
-
-          typedef struct {
-              void    *mem_obj;
-              uint32_t size;
-              void    *virt;
-              uint32_t phys;
-          } VR5MemInfo;
-
-          static int query_bound_fbo_memory(VR5MemInfo *out) {
-              memset(out, 0, sizeof(*out));
-              if (!p_CurrentContext || !p_FBU_GetMemory) return -1;
-              void *ctx = p_CurrentContext();
-              if (!ctx) return -2;
-              void *fbu = (char *)ctx + 0x6b8;
-              void *mem = p_FBU_GetMemory(fbu);
-              if (!mem) return -3;
-              out->mem_obj = mem;
-              out->size    = *(uint32_t *)((char *)mem + 0x1c);
-              out->virt    = *(void **)((char *)mem + 0x20);
-              out->phys    = *(uint32_t *)((char *)mem + 0x24);
-              return (out->virt != NULL && out->size > 0) ? 0 : -4;
-          }
-
-          #define MAX_TRIS  1500
-          #define MAX_VERTS (MAX_TRIS * 3)
-
-          typedef struct { float x, y, u, v, r, g, b, a; } Vtx32_Float;                     /* 32 B */
-          typedef struct { float x, y, u, v; uint8_t r, g, b, a; } Vtx20_U8Col;             /* 20 B */
-          typedef struct { float x, y; int16_t u, v; float r, g, b, a; } Vtx28_S16Uv;       /* 28 B */
-          typedef struct { int16_t x, y; float u, v, r, g, b, a; } Vtx28_S16Pos;            /* 28 B */
-          typedef struct { int16_t x, y, z, pad; int16_t u, v; uint8_t r, g, b, a; } Vtx16; /* 16 B */
-
-          static int16_t f_to_s16_norm(float v) {
-              if (v > 1.0f) v = 1.0f;
-              if (v < -1.0f) v = -1.0f;
-              return (int16_t)(v * 32767.0f);
-          }
-
-          static int16_t f_to_s16_fixed4096(float v) {
-              return (int16_t)(v * 4096.0f);
-          }
-
-          static void run_vbo_case(
-              const char *label, GLuint fbo, GLuint prog, GLuint tex, GLuint vbo,
-              int pos_size, GLenum pos_type, GLboolean pos_norm, int pos_off,
-              int uv_size,  GLenum uv_type,  GLboolean uv_norm,  int uv_off,
-              int col_size, GLenum col_type, GLboolean col_norm, int col_off,
-              int stride, int tris, int frames
-          ) {
-              p_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-              p_glViewport(0, 0, 256, 192);
-              p_glUseProgram(prog);
-              p_glActiveTexture(GL_TEXTURE0);
-              p_glBindTexture(GL_TEXTURE_2D, tex);
-              p_glBindBuffer(GL_ARRAY_BUFFER, vbo);
-
-              p_glEnableVertexAttribArray(0);
-              p_glEnableVertexAttribArray(1);
-              p_glEnableVertexAttribArray(2);
-              p_glVertexAttribPointer(0, pos_size, pos_type, pos_norm, stride, (const void *)(intptr_t)pos_off);
-              p_glVertexAttribPointer(1, uv_size,  uv_type,  uv_norm,  stride, (const void *)(intptr_t)uv_off);
-              p_glVertexAttribPointer(2, col_size, col_type, col_norm, stride, (const void *)(intptr_t)col_off);
-
-              for (int i = 0; i < 3; i++) {
-                  p_glClear(GL_COLOR_BUFFER_BIT);
-                  p_glDrawArrays(GL_TRIANGLES, 0, tris * 3);
-                  p_glFinish();
-              }
-
-              double w0 = now_ms(CLOCK_MONOTONIC);
-              double c0 = now_ms(CLOCK_THREAD_CPUTIME_ID);
-              for (int i = 0; i < frames; i++) {
-                  p_glClear(GL_COLOR_BUFFER_BIT);
-                  p_glDrawArrays(GL_TRIANGLES, 0, tris * 3);
-                  p_glFinish();
-              }
-              double wall = (now_ms(CLOCK_MONOTONIC) - w0) / (double)frames;
-              double cpu  = (now_ms(CLOCK_THREAD_CPUTIME_ID) - c0) / (double)frames;
-
-              printf("  %-50s : Wall = %6.2f ms | CPU = %5.2f ms (%4d tris)\n",
-                     label, wall, cpu, tris);
           }
 
           static const char *color_name_rgba(uint32_t v) {
@@ -485,12 +518,37 @@ jobs:
               if (v == 0) return "BLACK/ZERO";
               if (b0 > 240 && b1 > 240 && b2 > 240) return "WHITE";
               if (b0 > 240 && b1 < 16  && b2 < 16)  return "RED(RGBA)";
-              if (b2 > 240 && b1 < 16  && b0 < 16)  return "RED_AS_BGRA / BLUE_AS_RGBA";
+              if (b2 > 240 && b1 < 16  && b0 < 16)  return "BLUE(RGBA)/RED(BGRA)";
               if (b1 > 240 && b0 < 16  && b2 < 16)  return "GREEN";
               if (b0 > 240 && b1 > 240 && b2 < 16)  return "YELLOW(RGBA)";
               if (b1 > 240 && b2 > 240 && b0 < 16)  return "CYAN(RGBA)";
               if (b0 > 240 && b2 > 240 && b1 < 16)  return "MAGENTA(RGBA)";
               return "OTHER";
+          }
+
+          #define MAX_TRIS  1500
+          #define MAX_VERTS (MAX_TRIS * 3)
+
+          typedef struct { float x, y, z, u, v, r, g, b, a; } Vtx36_FloatZ;                  /* 36 B */
+          typedef struct { float x, y, u, v, r, g, b, a; } Vtx32_Float;                      /* 32 B */
+          typedef struct { int16_t x, y, z, pad; int16_t u, v; uint8_t r, g, b, a; } Vtx16;  /* 16 B */
+
+          static int16_t f_to_s16_norm(float v) {
+              if (v > 1.0f) v = 1.0f;
+              if (v < -1.0f) v = -1.0f;
+              return (int16_t)(v * 32767.0f);
+          }
+
+          static volatile uint32_t g_cpu_sink = 0;
+          static void simulate_arm_subscreen_2d(uint32_t *scratch, int loops) {
+              uint32_t acc = 0x12345678u;
+              for (int l = 0; l < loops; l++) {
+                  for (int i = 0; i < (256 * 192) / 4; i++) {
+                      acc = (acc * 1664525u + 1013904223u) ^ scratch[i];
+                      scratch[i] = acc;
+                  }
+              }
+              g_cpu_sink = acc;
           }
 
           int main(void) {
@@ -502,9 +560,8 @@ jobs:
                        old_path ? old_path : "/usr/bin:/bin");
               setenv("PATH", new_path, 1);
 
-              printf("=== LeapsterGS VR5 Phase-2B Verification Probe (Test 5 Split + FBO Layout + 2D Offload) ===\n");
+              printf("=== LeapsterGS VR5 Phase-2C Probe v5 (FBO Layout + Exact VR5 ASM + 2D Speedup & Co-Op) ===\n");
 
-              /* Proper load order: libEGL.so MUST precede libvr5.so to resolve g_IOControlCallSend */
               must_dlopen("libgcc_s.so.1");
               must_dlopen("libm.so.6");
               void *h_egl  = must_dlopen("libEGL.so");
@@ -518,15 +575,20 @@ jobs:
               p_eglCreateWindowSurface  = must_dlsym(h_egl, "eglCreateWindowSurface");
               p_eglCreateContext        = must_dlsym(h_egl, "eglCreateContext");
               p_eglMakeCurrent          = must_dlsym(h_egl, "eglMakeCurrent");
+              p_eglGetCurrentContext    = dlsym(h_egl, "eglGetCurrentContext");
 
               p_glViewport              = must_dlsym(h_gles, "glViewport");
               p_glScissor               = must_dlsym(h_gles, "glScissor");
               p_glClearColor            = must_dlsym(h_gles, "glClearColor");
+              p_glClearDepthf           = must_dlsym(h_gles, "glClearDepthf");
               p_glClear                 = must_dlsym(h_gles, "glClear");
               p_glEnable                = must_dlsym(h_gles, "glEnable");
               p_glDisable               = must_dlsym(h_gles, "glDisable");
+              p_glDepthFunc             = must_dlsym(h_gles, "glDepthFunc");
+              p_glDepthMask             = must_dlsym(h_gles, "glDepthMask");
               p_glBlendFunc             = must_dlsym(h_gles, "glBlendFunc");
               p_glPixelStorei           = must_dlsym(h_gles, "glPixelStorei");
+              p_glFlush                 = must_dlsym(h_gles, "glFlush");
               p_glFinish                = must_dlsym(h_gles, "glFinish");
               p_glReadPixels            = must_dlsym(h_gles, "glReadPixels");
 
@@ -548,6 +610,7 @@ jobs:
               p_glGenBuffers            = must_dlsym(h_gles, "glGenBuffers");
               p_glBindBuffer            = must_dlsym(h_gles, "glBindBuffer");
               p_glBufferData            = must_dlsym(h_gles, "glBufferData");
+              p_glBufferSubData         = must_dlsym(h_gles, "glBufferSubData");
               p_glEnableVertexAttribArray  = must_dlsym(h_gles, "glEnableVertexAttribArray");
               p_glDisableVertexAttribArray = must_dlsym(h_gles, "glDisableVertexAttribArray");
               p_glVertexAttribPointer   = must_dlsym(h_gles, "glVertexAttribPointer");
@@ -562,12 +625,14 @@ jobs:
               p_glGenFramebuffers       = must_dlsym(h_gles, "glGenFramebuffers");
               p_glBindFramebuffer       = must_dlsym(h_gles, "glBindFramebuffer");
               p_glFramebufferTexture2D  = must_dlsym(h_gles, "glFramebufferTexture2D");
+              p_glGenRenderbuffers      = must_dlsym(h_gles, "glGenRenderbuffers");
+              p_glBindRenderbuffer      = must_dlsym(h_gles, "glBindRenderbuffer");
+              p_glRenderbufferStorage   = must_dlsym(h_gles, "glRenderbufferStorage");
+              p_glFramebufferRenderbuffer = must_dlsym(h_gles, "glFramebufferRenderbuffer");
               p_glCheckFramebufferStatus= must_dlsym(h_gles, "glCheckFramebufferStatus");
 
-              p_CurrentContext = dlsym(h_vr5, "_ZN3EGL15ContextGLESBase14CurrentContextEv");
-              if (!p_CurrentContext) p_CurrentContext = dlsym(RTLD_DEFAULT, "_ZN3EGL15ContextGLESBase14CurrentContextEv");
-              p_FBU_GetMemory  = dlsym(h_vr5, "_ZN3EGL15FrameBufferUnit9GetMemoryEv");
-              if (!p_FBU_GetMemory)  p_FBU_GetMemory  = dlsym(RTLD_DEFAULT, "_ZN3EGL15FrameBufferUnit9GetMemoryEv");
+              p_FBU_GetMemory = dlsym(h_vr5, "_ZN3EGL15FrameBufferUnit9GetMemoryEv");
+              if (!p_FBU_GetMemory) p_FBU_GetMemory = dlsym(RTLD_DEFAULT, "_ZN3EGL15FrameBufferUnit9GetMemoryEv");
 
               EGLDisplay dpy = p_eglGetDisplay(EGL_DEFAULT_DISPLAY);
               EGLint maj = 0, min = 0;
@@ -579,6 +644,7 @@ jobs:
                   EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
                   EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
                   EGL_RED_SIZE, 5, EGL_GREEN_SIZE, 6, EGL_BLUE_SIZE, 5,
+                  EGL_DEPTH_SIZE, 16,
                   EGL_NONE
               };
               const EGLint win_attr[] = {
@@ -596,216 +662,131 @@ jobs:
                   surf = p_eglCreateWindowSurface(dpy, cfg, (EGLNativeWindowType)0, NULL);
               }
               const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-              EGLContext ctx = p_eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctx_attr);
-              if (!p_eglMakeCurrent(dpy, surf, surf, ctx)) { fprintf(stderr, "FAIL eglMakeCurrent\n"); return 1; }
+              g_created_ctx = p_eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctx_attr);
+              if (!p_eglMakeCurrent(dpy, surf, surf, g_created_ctx)) { fprintf(stderr, "FAIL eglMakeCurrent\n"); return 1; }
 
               p_glDisable(GL_DEPTH_TEST);
               p_glDisable(GL_CULL_FACE);
               p_glDisable(GL_BLEND);
               p_glDisable(GL_SCISSOR_TEST);
 
-              const char *vs_std =
-                  "attribute vec2 a_pos;\n"
-                  "attribute vec2 a_uv;\n"
-                  "attribute vec4 a_col;\n"
-                  "varying vec2 v_uv;\n"
-                  "varying vec4 v_col;\n"
+              /* Vertex shaders with EXACT matching precision qualifiers for vr5_clang */
+              const char *vs_match =
+                  "attribute vec3 a_pos;\n"
+                  "attribute mediump vec2 a_uv;\n"
+                  "attribute lowp vec4 a_col;\n"
+                  "varying mediump vec2 v_uv;\n"
+                  "varying lowp vec4 v_col;\n"
                   "void main() {\n"
-                  "  gl_Position = vec4(a_pos, 0.0, 1.0);\n"
+                  "  gl_Position = vec4(a_pos, 1.0);\n"
                   "  v_uv = a_uv;\n"
                   "  v_col = a_col;\n"
                   "}\n";
 
-              const char *vs_unnorm_s16 =
-                  "attribute vec2 a_pos;\n"
-                  "attribute vec2 a_uv;\n"
-                  "attribute vec4 a_col;\n"
-                  "varying vec2 v_uv;\n"
-                  "varying vec4 v_col;\n"
+              const char *vs_yflip =
+                  "attribute vec3 a_pos;\n"
+                  "attribute mediump vec2 a_uv;\n"
+                  "attribute lowp vec4 a_col;\n"
+                  "varying mediump vec2 v_uv;\n"
+                  "varying lowp vec4 v_col;\n"
                   "void main() {\n"
-                  "  gl_Position = vec4(a_pos * (1.0 / 4096.0), 0.0, 1.0);\n"
-                  "  v_uv = a_uv * (1.0 / 4096.0);\n"
+                  "  gl_Position = vec4(a_pos.x, -a_pos.y, a_pos.z, 1.0);\n"
+                  "  v_uv = a_uv;\n"
                   "  v_col = a_col;\n"
                   "}\n";
 
+              /* Exact Verified VR5 Inline ASM Fragment Shaders */
+              const char *fs_tex_asm0 =
+                  "#extension vendor_mode:enable\n"
+                  "precision lowp float;\n"
+                  "varying lowp vec4 v_col;\n"
+                  "varying mediump vec2 v_uv;\n"
+                  "void main() {\n"
+                  "  int raw;\n"
+                  "  float bias = 1.0;\n"
+                  "  __asm__(\"tex.bias.stall 0, %0, %1, %2, %3\" : \"=r\"(raw) : \"f\"(v_uv.x), \"f\"(v_uv.y), \"f\"(bias));\n"
+                  "  float r, g, b, a;\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(a) : \"r\"(raw));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(b) : \"r\"(raw >> 8));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(g) : \"r\"(raw >> 16));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(r) : \"r\"(raw >> 24));\n"
+                  "  gl_FragColor = vec4(r, g, b, a) * v_col;\n"
+                  "}\n";
+
+              const char *fs_2d_copy_asm0 =
+                  "#extension vendor_mode:enable\n"
+                  "precision lowp float;\n"
+                  "varying mediump vec2 v_uv;\n"
+                  "void main() {\n"
+                  "  int raw;\n"
+                  "  float bias = 1.0;\n"
+                  "  __asm__(\"tex.bias.stall 0, %0, %1, %2, %3\" : \"=r\"(raw) : \"f\"(v_uv.x), \"f\"(v_uv.y), \"f\"(bias));\n"
+                  "  float r, g, b, a;\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(a) : \"r\"(raw));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(b) : \"r\"(raw >> 8));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(g) : \"r\"(raw >> 16));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(r) : \"r\"(raw >> 24));\n"
+                  "  gl_FragColor = vec4(r, g, b, a);\n"
+                  "}\n";
+
+              /* Dual-TMU Zero-Branch 8bpp Index (TMU0) -> 256x1 Palette LUT (TMU1) ASM Shader */
+              const char *fs_pal8_asm =
+                  "#extension vendor_mode:enable\n"
+                  "precision lowp float;\n"
+                  "varying mediump vec2 v_uv;\n"
+                  "void main() {\n"
+                  "  int idx_raw;\n"
+                  "  float bias = 1.0;\n"
+                  "  __asm__(\"tex.bias.stall 0, %0, %1, %2, %3\" : \"=r\"(idx_raw) : \"f\"(v_uv.x), \"f\"(v_uv.y), \"f\"(bias));\n"
+                  "  float pal_u;\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(pal_u) : \"r\"(idx_raw >> 24));\n"
+                  "  if (pal_u < (0.5 / 255.0)) discard;\n"
+                  "  int c_raw;\n"
+                  "  float half_v = 0.5;\n"
+                  "  __asm__(\"tex.bias.stall 1, %0, %1, %2, %3\" : \"=r\"(c_raw) : \"f\"(pal_u), \"f\"(half_v), \"f\"(bias));\n"
+                  "  float r, g, b, a;\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(a) : \"r\"(c_raw));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(b) : \"r\"(c_raw >> 8));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(g) : \"r\"(c_raw >> 16));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(r) : \"r\"(c_raw >> 24));\n"
+                  "  gl_FragColor = vec4(r, g, b, a);\n"
+                  "}\n";
+
               const char *fs_opaque_glsl =
-                  "precision mediump float;\n"
-                  "varying vec2 v_uv;\n"
-                  "varying vec4 v_col;\n"
+                  "precision lowp float;\n"
+                  "varying mediump vec2 v_uv;\n"
+                  "varying lowp vec4 v_col;\n"
                   "uniform sampler2D u_tex;\n"
                   "void main() {\n"
                   "  gl_FragColor = texture2D(u_tex, v_uv) * v_col;\n"
                   "}\n";
 
-              const char *embedded_asm = EMBEDDED_FS_ASM0;
-              char *recovered_asm = NULL;
-              GLuint prog_best = 0, prog_unnorm = 0;
+              const char *fs_solid =
+                  "precision lowp float;\n"
+                  "varying lowp vec4 v_col;\n"
+                  "void main() { gl_FragColor = v_col; }\n";
 
-              if (embedded_asm != NULL) {
-                  prog_best   = build_program(vs_std, embedded_asm, 1);
-                  prog_unnorm = build_program(vs_unnorm_s16, embedded_asm, 1);
-                  if (prog_best) printf("  [Shader] Active FS: Build-time Embedded 0-branch Inline VR5 ASM\n");
-              }
-              if (!prog_best) {
-                  recovered_asm = recover_asm_shader("/tmp/vr5_deep_probe");
-                  if (recovered_asm) {
-                      prog_best   = build_program(vs_std, recovered_asm, 1);
-                      prog_unnorm = build_program(vs_unnorm_s16, recovered_asm, 1);
-                      if (prog_best) printf("  [Shader] Active FS: Runtime-Recovered 0-branch Inline VR5 ASM\n");
-                  }
-              }
-              if (!prog_best) {
-                  prog_best   = build_program(vs_std, fs_opaque_glsl, 0);
-                  prog_unnorm = build_program(vs_unnorm_s16, fs_opaque_glsl, 0);
-                  printf("  [Shader] Active FS: Standard Opaque GLSL texture2D (A/B deltas remain valid)\n");
-              }
+              GLuint prog_glsl     = build_program("GLSL_Std",   vs_match, fs_opaque_glsl, 0);
+              GLuint prog_asm      = build_program("VR5_ASM0",   vs_match, fs_tex_asm0, 0);
+              GLuint prog_2d_asm   = build_program("VR5_2DCopy", vs_match, fs_2d_copy_asm0, 0);
+              GLuint prog_pal8_asm = build_program("VR5_Pal8",   vs_match, fs_pal8_asm, 0);
+              GLuint prog_solid    = build_program("Solid",      vs_match, fs_solid, 0);
+              GLuint prog_yflip    = build_program("SolidYFlip", vs_yflip, fs_solid, 0);
 
-              p_glUseProgram(prog_best);
-              GLint loc_tex = p_glGetUniformLocation(prog_best, "u_tex");
-              if (loc_tex >= 0) p_glUniform1i(loc_tex, 0);
-              p_glUseProgram(prog_unnorm);
-              loc_tex = p_glGetUniformLocation(prog_unnorm, "u_tex");
-              if (loc_tex >= 0) p_glUniform1i(loc_tex, 0);
+              printf("  [Shaders] GLSL=%u | VR5_ASM0=%u | VR5_2DCopy=%u | VR5_Pal8_DualTMU=%u\n",
+                     prog_glsl, prog_asm, prog_2d_asm, prog_pal8_asm);
 
+              /* Allocate ONLY color FBOs first so 196608 B & 98304 B sizes are 100% unique */
               GLuint fbo_rgba = 0, fbo_rgba_tex = 0;
               GLuint fbo_565  = 0, fbo_565_tex  = 0;
-              make_fbo(256, 192, 0, &fbo_rgba, &fbo_rgba_tex);
-              make_fbo(256, 192, 1, &fbo_565,  &fbo_565_tex);
-              GLuint tex_rgba = make_checker_tex(64, 64, 0);
-              GLuint tex_565  = make_checker_tex(64, 64, 1);
+              make_fbo(256, 192, 0, 0, &fbo_rgba, &fbo_rgba_tex);
+              make_fbo(256, 192, 1, 0, &fbo_565,  &fbo_565_tex);
 
               /* =================================================================
-               * SECTION 1: SPLIT TEST 5 (RGB565 TEX VS 16B VBO + CPU THREAD TIME)
+               * SECTION 1: EGL::Memory LAYOUT, STRIDE, Y-FLIP & VFP-64B VERIFY
                * ================================================================= */
-              printf("\n=== 1. SPLIT TEST 5: RGB565 TEX VS VBO ATTRIBUTE ISOLATION (256x192) ===\n");
+              printf("\n=== 1. EGL::Memory 256x192 PIXEL LAYOUT, STRIDE & Y-FLIP VFP-64B VERIFY ===\n");
 
-              Vtx32_Float  *b_f32    = (Vtx32_Float  *)malloc(sizeof(Vtx32_Float)  * MAX_VERTS);
-              Vtx20_U8Col  *b_u8col  = (Vtx20_U8Col  *)malloc(sizeof(Vtx20_U8Col)  * MAX_VERTS);
-              Vtx28_S16Uv  *b_s16uv  = (Vtx28_S16Uv  *)malloc(sizeof(Vtx28_S16Uv)  * MAX_VERTS);
-              Vtx28_S16Pos *b_s16pos = (Vtx28_S16Pos *)malloc(sizeof(Vtx28_S16Pos) * MAX_VERTS);
-              Vtx16        *b_16norm = (Vtx16        *)malloc(sizeof(Vtx16)        * MAX_VERTS);
-              Vtx16        *b_16raw  = (Vtx16        *)malloc(sizeof(Vtx16)        * MAX_VERTS);
-
-              for (int t = 0; t < MAX_TRIS; t++) {
-                  int gx = t % 30;
-                  int gy = (t / 30) % 25;
-                  float x0 = -0.95f + (float)gx * 0.06f;
-                  float y0 = -0.95f + (float)gy * 0.072f;
-                  float w  = 0.16f, h = 0.16f;
-                  float px[3] = { x0, x0 + w, x0 };
-                  float py[3] = { y0, y0,     y0 + h };
-                  float pu[3] = { 0.0f, 1.0f, 0.0f };
-                  float pv[3] = { 0.0f, 0.0f, 1.0f };
-
-                  for (int k = 0; k < 3; k++) {
-                      int i = t * 3 + k;
-                      b_f32[i].x = px[k]; b_f32[i].y = py[k];
-                      b_f32[i].u = pu[k]; b_f32[i].v = pv[k];
-                      b_f32[i].r = 1.0f;  b_f32[i].g = 0.9f; b_f32[i].b = 0.8f; b_f32[i].a = 1.0f;
-
-                      b_u8col[i].x = px[k]; b_u8col[i].y = py[k];
-                      b_u8col[i].u = pu[k]; b_u8col[i].v = pv[k];
-                      b_u8col[i].r = 255;   b_u8col[i].g = 230; b_u8col[i].b = 204; b_u8col[i].a = 255;
-
-                      b_s16uv[i].x = px[k]; b_s16uv[i].y = py[k];
-                      b_s16uv[i].u = f_to_s16_norm(pu[k]); b_s16uv[i].v = f_to_s16_norm(pv[k]);
-                      b_s16uv[i].r = 1.0f;  b_s16uv[i].g = 0.9f; b_s16uv[i].b = 0.8f; b_s16uv[i].a = 1.0f;
-
-                      b_s16pos[i].x = f_to_s16_norm(px[k]); b_s16pos[i].y = f_to_s16_norm(py[k]);
-                      b_s16pos[i].u = pu[k]; b_s16pos[i].v = pv[k];
-                      b_s16pos[i].r = 1.0f;  b_s16pos[i].g = 0.9f; b_s16pos[i].b = 0.8f; b_s16pos[i].a = 1.0f;
-
-                      b_16norm[i].x = f_to_s16_norm(px[k]); b_16norm[i].y = f_to_s16_norm(py[k]);
-                      b_16norm[i].z = 0; b_16norm[i].pad = 0;
-                      b_16norm[i].u = f_to_s16_norm(pu[k]); b_16norm[i].v = f_to_s16_norm(pv[k]);
-                      b_16norm[i].r = 255; b_16norm[i].g = 230; b_16norm[i].b = 204; b_16norm[i].a = 255;
-
-                      b_16raw[i].x = f_to_s16_fixed4096(px[k]); b_16raw[i].y = f_to_s16_fixed4096(py[k]);
-                      b_16raw[i].z = 0; b_16raw[i].pad = 0;
-                      b_16raw[i].u = f_to_s16_fixed4096(pu[k]); b_16raw[i].v = f_to_s16_fixed4096(pv[k]);
-                      b_16raw[i].r = 255; b_16raw[i].g = 230; b_16raw[i].b = 204; b_16raw[i].a = 255;
-                  }
-              }
-
-              GLuint vbos[6];
-              p_glGenBuffers(6, vbos);
-              p_glBindBuffer(GL_ARRAY_BUFFER, vbos[0]); p_glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx32_Float)  * MAX_VERTS, b_f32,    GL_STATIC_DRAW);
-              p_glBindBuffer(GL_ARRAY_BUFFER, vbos[1]); p_glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx20_U8Col)  * MAX_VERTS, b_u8col,  GL_STATIC_DRAW);
-              p_glBindBuffer(GL_ARRAY_BUFFER, vbos[2]); p_glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx28_S16Uv)  * MAX_VERTS, b_s16uv,  GL_STATIC_DRAW);
-              p_glBindBuffer(GL_ARRAY_BUFFER, vbos[3]); p_glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx28_S16Pos) * MAX_VERTS, b_s16pos, GL_STATIC_DRAW);
-              p_glBindBuffer(GL_ARRAY_BUFFER, vbos[4]); p_glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx16)        * MAX_VERTS, b_16norm, GL_STATIC_DRAW);
-              p_glBindBuffer(GL_ARRAY_BUFFER, vbos[5]); p_glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx16)        * MAX_VERTS, b_16raw,  GL_STATIC_DRAW);
-
-              p_glClearColor(0.1f, 0.1f, 0.15f, 1.0f);
-              const int NFRAMES = 30;
-
-              run_vbo_case("5A) 32B GL_FLOAT VBO + RGBA8888 Tex (RGBA FBO)",
-                           fbo_rgba, prog_best, tex_rgba, vbos[0],
-                           2, GL_FLOAT, GL_FALSE, 0,  2, GL_FLOAT, GL_FALSE, 8,  4, GL_FLOAT, GL_FALSE, 16,
-                           (int)sizeof(Vtx32_Float), 1500, NFRAMES);
-
-              run_vbo_case("5B) 32B GL_FLOAT VBO + RGB565 Tex   (RGBA FBO)",
-                           fbo_rgba, prog_best, tex_565, vbos[0],
-                           2, GL_FLOAT, GL_FALSE, 0,  2, GL_FLOAT, GL_FALSE, 8,  4, GL_FLOAT, GL_FALSE, 16,
-                           (int)sizeof(Vtx32_Float), 1500, NFRAMES);
-
-              run_vbo_case("5C) 32B GL_FLOAT VBO + RGB565 Tex   (RGB565 FBO)",
-                           fbo_565, prog_best, tex_565, vbos[0],
-                           2, GL_FLOAT, GL_FALSE, 0,  2, GL_FLOAT, GL_FALSE, 8,  4, GL_FLOAT, GL_FALSE, 16,
-                           (int)sizeof(Vtx32_Float), 1500, NFRAMES);
-
-              run_vbo_case("5D) 20B (FLOAT pos/uv + U8 col)    + RGB565 Tex",
-                           fbo_rgba, prog_best, tex_565, vbos[1],
-                           2, GL_FLOAT, GL_FALSE, 0,  2, GL_FLOAT, GL_FALSE, 8,  4, GL_UNSIGNED_BYTE, GL_TRUE, 16,
-                           (int)sizeof(Vtx20_U8Col), 1500, NFRAMES);
-
-              run_vbo_case("5E) 28B (FLOAT pos/col + S16 uv)   + RGB565 Tex",
-                           fbo_rgba, prog_best, tex_565, vbos[2],
-                           2, GL_FLOAT, GL_FALSE, 0,  2, GL_SHORT, GL_TRUE,  8,  4, GL_FLOAT, GL_FALSE, 12,
-                           (int)sizeof(Vtx28_S16Uv), 1500, NFRAMES);
-
-              run_vbo_case("5F) 28B (S16 pos + FLOAT uv/col)   + RGB565 Tex",
-                           fbo_rgba, prog_best, tex_565, vbos[3],
-                           2, GL_SHORT, GL_TRUE,  0,  2, GL_FLOAT, GL_FALSE, 4,  4, GL_FLOAT, GL_FALSE, 12,
-                           (int)sizeof(Vtx28_S16Pos), 1500, NFRAMES);
-
-              run_vbo_case("5G) 16B Compact (S16 norm=TRUE + U8) + RGB565",
-                           fbo_rgba, prog_best, tex_565, vbos[4],
-                           3, GL_SHORT, GL_TRUE,  0,  2, GL_SHORT, GL_TRUE,  8,  4, GL_UNSIGNED_BYTE, GL_TRUE, 12,
-                           (int)sizeof(Vtx16), 1500, NFRAMES);
-
-              run_vbo_case("5H) 16B Compact (S16 norm=FALSE+VS)  + RGB565",
-                           fbo_rgba, prog_unnorm, tex_565, vbos[5],
-                           3, GL_SHORT, GL_FALSE, 0,  2, GL_SHORT, GL_FALSE, 8,  4, GL_UNSIGNED_BYTE, GL_TRUE, 12,
-                           (int)sizeof(Vtx16), 1500, NFRAMES);
-
-              run_vbo_case("5I) 32B GL_FLOAT VBO + RGB565 Tex   (600 tris)",
-                           fbo_rgba, prog_best, tex_565, vbos[0],
-                           2, GL_FLOAT, GL_FALSE, 0,  2, GL_FLOAT, GL_FALSE, 8,  4, GL_FLOAT, GL_FALSE, 16,
-                           (int)sizeof(Vtx32_Float), 600, NFRAMES);
-
-              run_vbo_case("5J) 16B Compact (S16 norm=TRUE + U8) (600 tris)",
-                           fbo_rgba, prog_best, tex_565, vbos[4],
-                           3, GL_SHORT, GL_TRUE,  0,  2, GL_SHORT, GL_TRUE,  8,  4, GL_UNSIGNED_BYTE, GL_TRUE, 12,
-                           (int)sizeof(Vtx16), 600, NFRAMES);
-
-              /* =================================================================
-               * SECTION 2: EGL::Memory 256x192 PIXEL LAYOUT & Y-ORIENTATION AUDIT
-               * ================================================================= */
-              printf("\n=== 2. EGL::Memory 256x192 PIXEL LAYOUT, STRIDE & Y-ORIENTATION AUDIT ===\n");
-
-              const char *fs_solid =
-                  "precision mediump float;\n"
-                  "varying vec4 v_col;\n"
-                  "void main() { gl_FragColor = v_col; }\n";
-              GLuint prog_solid = build_program(vs_std, fs_solid, 0);
-
-              /* 2x2 Quadrant Pattern:
-               *   NDC Top-Left     (-1..0,  0..+1) = RED
-               *   NDC Top-Right    ( 0..+1, 0..+1) = GREEN
-               *   NDC Bottom-Left  (-1..0, -1..0 ) = BLUE
-               *   NDC Bottom-Right ( 0..+1,-1..0 ) = WHITE
-               */
               const float qx0[4] = { -1.0f,  0.0f, -1.0f,  0.0f };
               const float qy0[4] = {  0.0f,  0.0f, -1.0f, -1.0f };
               const float qx1[4] = {  0.0f,  1.0f,  0.0f,  1.0f };
@@ -832,7 +813,8 @@ jobs:
 
               for (int fmt = 0; fmt < 2; fmt++) {
                   GLuint target_fbo = (fmt == 0) ? fbo_rgba : fbo_565;
-                  const char *tag   = (fmt == 0) ? "RGBA8888 (32bpp)" : "RGB565 (16bpp)";
+                  uint32_t exp_sz   = (fmt == 0) ? (256u * 192u * 4u) : (256u * 192u * 2u);
+                  const char *tag   = (fmt == 0) ? "RGBA8888 (192 KB)" : "RGB565 (96 KB)";
 
                   p_glBindFramebuffer(GL_FRAMEBUFFER, target_fbo);
                   p_glViewport(0, 0, 256, 192);
@@ -850,18 +832,15 @@ jobs:
                   p_glFinish();
 
                   VR5MemInfo mi;
-                  if (query_bound_fbo_memory(&mi) != 0) {
-                      printf("  [%s] ERROR: Could not resolve EGL::Memory via ctx+0x6b8!\n", tag);
+                  if (resolve_bound_fbo_memory(exp_sz, &mi) != 0) {
+                      printf("  [%s] ERROR: Could not locate EGL::Memory (ctx=%p)\n", tag, (void *)g_created_ctx);
                       continue;
                   }
-                  printf("\n  [%s] EGL::Memory: size=%u B, virt=%p, phys=0x%08x\n",
-                         tag, mi.size, mi.virt, mi.phys);
+                  printf("\n  [%s] EGL::Memory: obj=%p, size=%u B, virt=%p, phys=0x%08x\n",
+                         tag, mi.mem_obj, mi.size, mi.virt, mi.phys);
+                  printf("    Resolved via: %s\n", mi.how);
 
-                  const int coords[9][2] = {
-                      {0, 0}, {1, 0}, {127, 0}, {128, 0}, {255, 0},
-                      {0, 95}, {0, 96}, {0, 191}, {255, 191}
-                  };
-
+                  const int coords[6][2] = { {0,0}, {1,0}, {255,0}, {0,95}, {0,96}, {0,191} };
                   if (fmt == 0) {
                       const volatile uint32_t *p32 = (const volatile uint32_t *)mi.virt;
                       uint32_t rp_0_0 = 0, rp_0_191 = 0;
@@ -870,228 +849,395 @@ jobs:
                       p_glReadPixels(0, 191, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &rp_0_191);
                       printf("    glReadPixels ref : GL(0,0)=0x%08x [%s] | GL(0,191)=0x%08x [%s]\n",
                              rp_0_0, color_name_rgba(rp_0_0), rp_0_191, color_name_rgba(rp_0_191));
-                      for (int c = 0; c < 9; c++) {
+                      for (int c = 0; c < 6; c++) {
                           int x = coords[c][0], y = coords[c][1];
                           uint32_t v = p32[y * 256 + x];
-                          printf("    2x2 Quadrant mem[y=%3d, x=%3d] (byte +%6d) = 0x%08x [%s]\n",
+                          printf("    Std NDC  mem[row=%3d, col=%3d] (byte +%6d) = 0x%08x [%s]\n",
                                  y, x, (y * 256 + x) * 4, v, color_name_rgba(v));
                       }
+
+                      /* Verify Vertex-Shader Y-Flip + Single-Pass VFP-64B Copy into DSperate BG0 */
+                      p_glClear(GL_COLOR_BUFFER_BIT);
+                      p_glUseProgram(prog_yflip);
+                      p_glDrawArrays(GL_TRIANGLES, 0, 24);
+                      p_glFinish();
+
+                      uint32_t *bg0_dst = (uint32_t *)malloc(exp_sz);
+                      vfp_burst_copy_64b(bg0_dst, mi.virt, exp_sz);
+                      printf("    VS Y-Flip + VFP-64B -> BG0[0,0]=0x%08x [%s], BG0[255,0]=0x%08x [%s], BG0[0,191]=0x%08x [%s], BG0[255,191]=0x%08x [%s]\n",
+                             bg0_dst[0], color_name_rgba(bg0_dst[0]),
+                             bg0_dst[255], color_name_rgba(bg0_dst[255]),
+                             bg0_dst[191 * 256], color_name_rgba(bg0_dst[191 * 256]),
+                             bg0_dst[191 * 256 + 255], color_name_rgba(bg0_dst[191 * 256 + 255]));
+                      free(bg0_dst);
                   } else {
                       const volatile uint16_t *p16 = (const volatile uint16_t *)mi.virt;
-                      for (int c = 0; c < 9; c++) {
+                      for (int c = 0; c < 6; c++) {
                           int x = coords[c][0], y = coords[c][1];
                           uint16_t v = p16[y * 256 + x];
-                          printf("    2x2 Quadrant mem[y=%3d, x=%3d] (byte +%6d) = 0x%04x\n",
+                          printf("    Std NDC  mem[row=%3d, col=%3d] (byte +%6d) = 0x%04x\n",
                                  y, x, (y * 256 + x) * 2, v);
                       }
                   }
 
-                  /* 1-Pixel Scissor Sentinels to Prove Linear vs Tiled & Exact Row Stride */
+                  /* 1-Pixel Scissor Sentinels to Prove Linear vs Tiled & Exact Byte Stride */
                   p_glDisable(GL_SCISSOR_TEST);
                   p_glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
                   p_glClear(GL_COLOR_BUFFER_BIT);
                   p_glEnable(GL_SCISSOR_TEST);
-
                   p_glScissor(0, 0,   1, 1); p_glClearColor(1, 0, 0, 1); p_glClear(GL_COLOR_BUFFER_BIT);
                   p_glScissor(1, 0,   1, 1); p_glClearColor(0, 1, 0, 1); p_glClear(GL_COLOR_BUFFER_BIT);
                   p_glScissor(4, 0,   1, 1); p_glClearColor(1, 1, 0, 1); p_glClear(GL_COLOR_BUFFER_BIT);
                   p_glScissor(0, 1,   1, 1); p_glClearColor(0, 1, 1, 1); p_glClear(GL_COLOR_BUFFER_BIT);
                   p_glScissor(0, 191, 1, 1); p_glClearColor(1, 0, 1, 1); p_glClear(GL_COLOR_BUFFER_BIT);
-
                   p_glDisable(GL_SCISSOR_TEST);
                   p_glFinish();
 
-                  printf("    1-Pixel Sentinel Exact Offset Scan in EGL::Memory (%s):\n", tag);
+                  printf("    1-Pixel Sentinel Exact Offset Scan (%s):\n", tag);
                   int hits = 0;
                   if (fmt == 0) {
                       const volatile uint32_t *p32 = (const volatile uint32_t *)mi.virt;
-                      uint32_t words = mi.size / 4;
-                      for (uint32_t idx = 0; idx < words; idx++) {
+                      for (uint32_t idx = 0; idx < mi.size / 4; idx++) {
                           uint32_t v = p32[idx];
                           if (v != 0) {
-                              if (hits < 10) {
-                                  printf("      -> byte_off=%6u (word=%5u | lin_x=%3u, lin_y=%3u) : 0x%08x [%s]\n",
-                                         idx * 4, idx, idx % 256, idx / 256, v, color_name_rgba(v));
-                              }
+                              if (hits < 8)
+                                  printf("      -> byte_off=%6u (lin_x=%3u, lin_y=%3u) : 0x%08x [%s]\n",
+                                         idx * 4, idx % 256, idx / 256, v, color_name_rgba(v));
                               hits++;
                           }
                       }
                   } else {
                       const volatile uint16_t *p16 = (const volatile uint16_t *)mi.virt;
-                      uint32_t halfs = mi.size / 2;
-                      for (uint32_t idx = 0; idx < halfs; idx++) {
+                      for (uint32_t idx = 0; idx < mi.size / 2; idx++) {
                           uint16_t v = p16[idx];
                           if (v != 0) {
-                              if (hits < 10) {
-                                  printf("      -> byte_off=%6u (half=%5u | lin_x=%3u, lin_y=%3u) : 0x%04x\n",
-                                         idx * 2, idx, idx % 256, idx / 256, v);
-                              }
+                              if (hits < 8)
+                                  printf("      -> byte_off=%6u (lin_x=%3u, lin_y=%3u) : 0x%04x\n",
+                                         idx * 2, idx % 256, idx / 256, v);
                               hits++;
                           }
                       }
                   }
-                  printf("      (Total non-zero sentinel pixels found = %d, expected = 5)\n", hits);
+                  printf("      (Total non-zero sentinel pixels = %d, expected = 5)\n", hits);
               }
 
               /* =================================================================
-               * SECTION 3: NDS 2D PPU OFFLOAD BENCHMARK (BG + SPRITES + 8BPP LUT)
+               * SECTION 2: EXACT VR5 ASM SHADER + DYNAMIC VBO STREAMING
                * ================================================================= */
-              printf("\n=== 3. NDS 2D PPU OFFLOAD FEASIBILITY BENCHMARK ON VR5 ===\n");
+              printf("\n=== 2. EXACT VR5 INLINE ASM + PER-FRAME DYNAMIC VBO STREAMING (256x192) ===\n");
 
-              const int BG_VERTS  = 8 * 6;
-              const int SPR_VERTS = 128 * 6;
-              Vtx32_Float *v2d = (Vtx32_Float *)malloc(sizeof(Vtx32_Float) * (BG_VERTS + SPR_VERTS));
+              GLuint tex_565 = make_checker_tex(64, 64, 1);
+              Vtx32_Float *b_f32 = (Vtx32_Float *)malloc(sizeof(Vtx32_Float) * MAX_VERTS);
+              Vtx16       *b_16  = (Vtx16       *)malloc(sizeof(Vtx16)       * MAX_VERTS);
 
-              for (int l = 0; l < 8; l++) {
-                  float xs[6] = { -1.0f,  1.0f, -1.0f,  1.0f,  1.0f, -1.0f };
-                  float ys[6] = { -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f };
-                  float us[6] = {  0.0f,  1.0f,  0.0f,  1.0f,  1.0f,  0.0f };
-                  float vs[6] = {  0.0f,  0.0f,  1.0f,  0.0f,  1.0f,  1.0f };
+              for (int t = 0; t < MAX_TRIS; t++) {
+                  int gx = t % 30, gy = (t / 30) % 25;
+                  float x0 = -0.95f + (float)gx * 0.06f;
+                  float y0 = -0.95f + (float)gy * 0.072f;
+                  float px[3] = { x0, x0 + 0.12f, x0 };
+                  float py[3] = { y0, y0,         y0 + 0.12f };
+                  float pu[3] = { 0.0f, 1.0f, 0.0f };
+                  float pv[3] = { 0.0f, 0.0f, 1.0f };
+                  for (int k = 0; k < 3; k++) {
+                      int i = t * 3 + k;
+                      b_f32[i].x = px[k]; b_f32[i].y = py[k]; b_f32[i].u = pu[k]; b_f32[i].v = pv[k];
+                      b_f32[i].r = 1.0f;  b_f32[i].g = 0.9f;  b_f32[i].b = 0.8f;  b_f32[i].a = 1.0f;
+
+                      b_16[i].x = f_to_s16_norm(px[k]); b_16[i].y = f_to_s16_norm(py[k]);
+                      b_16[i].z = 0; b_16[i].pad = 0;
+                      b_16[i].u = f_to_s16_norm(pu[k]); b_16[i].v = f_to_s16_norm(pv[k]);
+                      b_16[i].r = 255; b_16[i].g = 230; b_16[i].b = 204; b_16[i].a = 255;
+                  }
+              }
+
+              GLuint vbo_dyn32 = 0, vbo_dyn16 = 0;
+              p_glGenBuffers(1, &vbo_dyn32);
+              p_glBindBuffer(GL_ARRAY_BUFFER, vbo_dyn32);
+              p_glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx32_Float) * MAX_VERTS, b_f32, GL_DYNAMIC_DRAW);
+
+              p_glGenBuffers(1, &vbo_dyn16);
+              p_glBindBuffer(GL_ARRAY_BUFFER, vbo_dyn16);
+              p_glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx16) * MAX_VERTS, b_16, GL_DYNAMIC_DRAW);
+
+              const int NFRAMES = 30;
+              p_glBindFramebuffer(GL_FRAMEBUFFER, fbo_rgba);
+              p_glViewport(0, 0, 256, 192);
+              p_glActiveTexture(GL_TEXTURE0);
+              p_glBindTexture(GL_TEXTURE_2D, tex_565);
+
+              GLuint active_3d = prog_asm ? prog_asm : prog_glsl;
+
+              for (int mode = 0; mode < 4; mode++) {
+                  GLuint pr = (mode == 0) ? prog_glsl : active_3d;
+                  int is_16 = (mode == 2 || mode == 3);
+                  int do_subdata = (mode == 1 || mode == 2 || mode == 3);
+                  int tris = (mode == 3) ? 600 : 1500;
+                  const char *lbl =
+                      (mode == 0) ? "2A) Std GLSL + Static 32B Float VBO (1500 tris)" :
+                      (mode == 1) ? "2B) VR5 ASM0 + Stream 32B Float VBO (144 KB/f)" :
+                      (mode == 2) ? "2C) VR5 ASM0 + Stream 16B S16+U8 VBO (72 KB/f)" :
+                                    "2D) VR5 ASM0 + Stream 16B S16+U8 VBO (600 tris)";
+
+                  p_glUseProgram(pr);
+                  p_glBindBuffer(GL_ARRAY_BUFFER, is_16 ? vbo_dyn16 : vbo_dyn32);
+                  p_glEnableVertexAttribArray(0);
+                  p_glEnableVertexAttribArray(1);
+                  p_glEnableVertexAttribArray(2);
+                  if (is_16) {
+                      p_glVertexAttribPointer(0, 3, GL_SHORT, GL_TRUE, 16, (const void *)0);
+                      p_glVertexAttribPointer(1, 2, GL_SHORT, GL_TRUE, 16, (const void *)8);
+                      p_glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, 16, (const void *)12);
+                  } else {
+                      p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 32, (const void *)0);
+                      p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 32, (const void *)8);
+                      p_glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 32, (const void *)16);
+                  }
+                  for (int i = 0; i < 3; i++) { p_glClear(GL_COLOR_BUFFER_BIT); p_glDrawArrays(GL_TRIANGLES, 0, tris * 3); p_glFinish(); }
+
+                  double w0 = now_ms(CLOCK_MONOTONIC), c0 = now_ms(CLOCK_THREAD_CPUTIME_ID);
+                  for (int i = 0; i < NFRAMES; i++) {
+                      p_glClear(GL_COLOR_BUFFER_BIT);
+                      if (do_subdata) {
+                          if (is_16)
+                              p_glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(sizeof(Vtx16) * (size_t)tris * 3), b_16);
+                          else
+                              p_glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(sizeof(Vtx32_Float) * (size_t)tris * 3), b_f32);
+                      }
+                      p_glDrawArrays(GL_TRIANGLES, 0, tris * 3);
+                      p_glFinish();
+                  }
+                  printf("  %-48s : Wall = %6.2f ms | CPU = %5.2f ms\n",
+                         lbl, (now_ms(CLOCK_MONOTONIC) - w0) / NFRAMES, (now_ms(CLOCK_THREAD_CPUTIME_ID) - c0) / NFRAMES);
+              }
+
+              /* =================================================================
+               * SECTION 3: BREAKING THE 2D FILLRATE WALL (ASM 2D, EARLY-Z & CO-OP)
+               * ================================================================= */
+              printf("\n=== 3. BREAKING THE 2D FILLRATE WALL (0-BRANCH ASM, EARLY-Z & ASYMMETRIC CO-OP) ===\n");
+
+              GLuint fbo_depth = 0, fbo_depth_tex = 0;
+              make_fbo(256, 192, 0, 1, &fbo_depth, &fbo_depth_tex);
+
+              Vtx36_FloatZ bg_ftb[24];
+              const float z_ftb[4] = { -0.8f, -0.4f, 0.0f, 0.4f };
+              for (int l = 0; l < 4; l++) {
+                  float xs[6] = { -1, 1, -1,  1, 1, -1 };
+                  float ys[6] = { -1,-1,  1, -1, 1,  1 };
+                  float us[6] = {  0, 1,  0,  1, 1,  0 };
+                  float vs[6] = {  0, 0,  1,  0, 1,  1 };
                   for (int k = 0; k < 6; k++) {
                       int idx = l * 6 + k;
-                      v2d[idx].x = xs[k]; v2d[idx].y = ys[k];
-                      v2d[idx].u = us[k]; v2d[idx].v = vs[k];
-                      v2d[idx].r = 1.0f;  v2d[idx].g = 1.0f; v2d[idx].b = 1.0f; v2d[idx].a = 0.85f;
+                      bg_ftb[idx].x = xs[k]; bg_ftb[idx].y = ys[k]; bg_ftb[idx].z = z_ftb[l];
+                      bg_ftb[idx].u = us[k]; bg_ftb[idx].v = vs[k];
+                      bg_ftb[idx].r = 1.0f;  bg_ftb[idx].g = 1.0f;  bg_ftb[idx].b = 1.0f; bg_ftb[idx].a = 0.85f;
                   }
               }
-              for (int s = 0; s < 128; s++) {
-                  float sx = -0.95f + (float)(s % 16) * 0.12f;
-                  float sy = -0.90f + (float)(s / 16) * 0.22f;
-                  float sw = 2.0f * (16.0f / 256.0f);
-                  float sh = 2.0f * (16.0f / 192.0f);
-                  float xs[6] = { sx, sx + sw, sx, sx + sw, sx + sw, sx };
-                  float ys[6] = { sy, sy, sy + sh, sy, sy + sh, sy + sh };
-                  float us[6] = { 0.0f, 0.25f, 0.0f, 0.25f, 0.25f, 0.0f };
-                  float vs[6] = { 0.0f, 0.0f, 0.25f, 0.0f, 0.25f, 0.25f };
-                  for (int k = 0; k < 6; k++) {
-                      int idx = BG_VERTS + s * 6 + k;
-                      v2d[idx].x = xs[k]; v2d[idx].y = ys[k];
-                      v2d[idx].u = us[k]; v2d[idx].v = vs[k];
-                      v2d[idx].r = 1.0f;  v2d[idx].g = 1.0f; v2d[idx].b = 1.0f; v2d[idx].a = 1.0f;
-                  }
-              }
-
-              GLuint vbo_2d = 0;
-              p_glGenBuffers(1, &vbo_2d);
-              p_glBindBuffer(GL_ARRAY_BUFFER, vbo_2d);
-              p_glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx32_Float) * (BG_VERTS + SPR_VERTS), v2d, GL_DYNAMIC_DRAW);
+              GLuint vbo_bgz = 0;
+              p_glGenBuffers(1, &vbo_bgz);
+              p_glBindBuffer(GL_ARRAY_BUFFER, vbo_bgz);
+              p_glBufferData(GL_ARRAY_BUFFER, sizeof(bg_ftb), bg_ftb, GL_STATIC_DRAW);
 
               GLuint tex_bg256 = make_checker_tex(256, 192, 1);
 
-              uint8_t *idx_buf = (uint8_t *)malloc(256 * 192);
-              for (int i = 0; i < 256 * 192; i++) {
-                  idx_buf[i] = (uint8_t)((i & 7) == 0 ? 0 : ((i * 13) & 0xFF));
+              if (prog_2d_asm) {
+                  p_glBindFramebuffer(GL_FRAMEBUFFER, fbo_rgba);
+                  p_glViewport(0, 0, 256, 192);
+                  p_glDisable(GL_DEPTH_TEST);
+                  p_glEnable(GL_BLEND);
+                  p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                  p_glUseProgram(prog_2d_asm);
+                  p_glActiveTexture(GL_TEXTURE0);
+                  p_glBindTexture(GL_TEXTURE_2D, tex_bg256);
+                  p_glBindBuffer(GL_ARRAY_BUFFER, vbo_bgz);
+                  p_glEnableVertexAttribArray(0);
+                  p_glEnableVertexAttribArray(1);
+                  p_glDisableVertexAttribArray(2);
+                  p_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, (int)sizeof(Vtx36_FloatZ), (const void *)0);
+                  p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, (int)sizeof(Vtx36_FloatZ), (const void *)12);
+                  for (int i = 0; i < 3; i++) { p_glClear(GL_COLOR_BUFFER_BIT); p_glDrawArrays(GL_TRIANGLES, 0, 24); p_glFinish(); }
+                  double w0 = now_ms(CLOCK_MONOTONIC), c0 = now_ms(CLOCK_THREAD_CPUTIME_ID);
+                  for (int i = 0; i < NFRAMES; i++) {
+                      p_glClear(GL_COLOR_BUFFER_BIT);
+                      p_glDrawArrays(GL_TRIANGLES, 0, 24);
+                      p_glFinish();
+                  }
+                  printf("  3A) 4x Blended BG Layers via 0-Branch VR5 ASM       : Wall = %6.2f ms | CPU = %5.2f ms (was 12.84 ms)\n",
+                         (now_ms(CLOCK_MONOTONIC) - w0) / NFRAMES, (now_ms(CLOCK_THREAD_CPUTIME_ID) - c0) / NFRAMES);
+
+                  /* 3B: Hardware Early-Z Check on Depth-Backed FBO */
+                  p_glBindFramebuffer(GL_FRAMEBUFFER, fbo_depth);
+                  p_glDisable(GL_BLEND);
+                  p_glEnable(GL_DEPTH_TEST);
+                  p_glDepthFunc(GL_LESS);
+                  p_glDepthMask(GL_TRUE);
+                  p_glClearDepthf(1.0f);
+                  for (int i = 0; i < 3; i++) { p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); p_glDrawArrays(GL_TRIANGLES, 0, 24); p_glFinish(); }
+                  w0 = now_ms(CLOCK_MONOTONIC); c0 = now_ms(CLOCK_THREAD_CPUTIME_ID);
+                  for (int i = 0; i < NFRAMES; i++) {
+                      p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                      p_glDrawArrays(GL_TRIANGLES, 0, 24);
+                      p_glFinish();
+                  }
+                  printf("  3B) 4x Opaque BG Front-to-Back (Early-Z Test)       : Wall = %6.2f ms | CPU = %5.2f ms\n",
+                         (now_ms(CLOCK_MONOTONIC) - w0) / NFRAMES, (now_ms(CLOCK_THREAD_CPUTIME_ID) - c0) / NFRAMES);
+                  p_glDisable(GL_DEPTH_TEST);
               }
-              uint32_t pal_buf[256];
-              pal_buf[0] = 0x00000000u;
-              for (int i = 1; i < 256; i++) {
-                  pal_buf[i] = 0xFF000000u | ((uint32_t)(i * 37 & 255) << 16) | ((uint32_t)(i * 73 & 255) << 8) | (uint32_t)i;
+
+              /* 3C: Dual-TMU Zero-Branch 8bpp Index + 256x1 Palette LUT */
+              if (prog_pal8_asm) {
+                  uint8_t *idx_buf = (uint8_t *)malloc(256 * 192);
+                  for (int i = 0; i < 256 * 192; i++) idx_buf[i] = (uint8_t)((i & 7) == 0 ? 0 : ((i * 13) & 0xFF));
+                  uint32_t pal_buf[256];
+                  pal_buf[0] = 0;
+                  for (int i = 1; i < 256; i++) pal_buf[i] = 0xFF000000u | ((uint32_t)(i * 37 & 255) << 16) | ((uint32_t)(i * 73 & 255) << 8) | (uint32_t)i;
+
+                  GLuint tex_idx8 = 0, tex_pal256 = 0;
+                  p_glGenTextures(1, &tex_idx8);
+                  p_glBindTexture(GL_TEXTURE_2D, tex_idx8);
+                  p_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                  p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                  p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                  p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                  p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                  p_glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, 256, 192, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, idx_buf);
+
+                  p_glGenTextures(1, &tex_pal256);
+                  p_glBindTexture(GL_TEXTURE_2D, tex_pal256);
+                  p_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                  p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                  p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                  p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                  p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                  p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, pal_buf);
+
+                  p_glBindFramebuffer(GL_FRAMEBUFFER, fbo_rgba);
+                  p_glViewport(0, 0, 256, 192);
+                  p_glDisable(GL_BLEND);
+                  p_glUseProgram(prog_pal8_asm);
+                  p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, tex_idx8);
+                  p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, tex_pal256);
+                  p_glBindBuffer(GL_ARRAY_BUFFER, vbo_bgz);
+                  p_glEnableVertexAttribArray(0);
+                  p_glEnableVertexAttribArray(1);
+                  p_glDisableVertexAttribArray(2);
+                  p_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, (int)sizeof(Vtx36_FloatZ), (const void *)0);
+                  p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, (int)sizeof(Vtx36_FloatZ), (const void *)12);
+
+                  for (int i = 0; i < 3; i++) { p_glClear(GL_COLOR_BUFFER_BIT); p_glDrawArrays(GL_TRIANGLES, 0, 24); p_glFinish(); }
+                  double w0 = now_ms(CLOCK_MONOTONIC), c0 = now_ms(CLOCK_THREAD_CPUTIME_ID);
+                  for (int i = 0; i < NFRAMES; i++) {
+                      p_glClear(GL_COLOR_BUFFER_BIT);
+                      p_glDrawArrays(GL_TRIANGLES, 0, 24);
+                      p_glFinish();
+                  }
+                  printf("  3C) 4x 8bpp+Pal256 via Dual-TMU 0-Branch VR5 ASM    : Wall = %6.2f ms | CPU = %5.2f ms (was 13.22 ms)\n",
+                         (now_ms(CLOCK_MONOTONIC) - w0) / NFRAMES, (now_ms(CLOCK_THREAD_CPUTIME_ID) - c0) / NFRAMES);
+                  free(idx_buf);
               }
-              GLuint tex_idx8 = 0, tex_pal256 = 0;
-              p_glGenTextures(1, &tex_idx8);
-              p_glBindTexture(GL_TEXTURE_2D, tex_idx8);
-              p_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-              p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-              p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-              p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-              p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-              p_glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, 256, 192, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, idx_buf);
 
-              p_glGenTextures(1, &tex_pal256);
-              p_glBindTexture(GL_TEXTURE_2D, tex_pal256);
-              p_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-              p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-              p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-              p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-              p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-              p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, pal_buf);
+              /* 3D: 320x240 Upscale via 0-Branch VR5 ASM (NEAREST vs LINEAR) */
+              if (prog_2d_asm) {
+                  GLuint fbo_320 = 0, tex_320 = 0;
+                  make_fbo(320, 240, 1, 0, &fbo_320, &tex_320);
+                  p_glBindFramebuffer(GL_FRAMEBUFFER, fbo_320);
+                  p_glViewport(0, 0, 320, 240);
+                  p_glDisable(GL_BLEND);
+                  p_glUseProgram(prog_2d_asm);
+                  p_glActiveTexture(GL_TEXTURE0);
+                  p_glBindTexture(GL_TEXTURE_2D, fbo_rgba_tex);
+                  p_glBindBuffer(GL_ARRAY_BUFFER, vbo_bgz);
 
-              const char *fs_pal8 =
-                  "precision mediump float;\n"
-                  "varying vec2 v_uv;\n"
-                  "uniform sampler2D u_idx;\n"
-                  "uniform sampler2D u_pal;\n"
-                  "void main() {\n"
-                  "  float idx = texture2D(u_idx, v_uv).r;\n"
-                  "  if (idx < (0.5 / 255.0)) discard;\n"
-                  "  gl_FragColor = texture2D(u_pal, vec2(idx, 0.5));\n"
-                  "}\n";
-              GLuint prog_pal8 = build_program(vs_std, fs_pal8, 0);
-
-              p_glBindFramebuffer(GL_FRAMEBUFFER, fbo_rgba);
-              p_glViewport(0, 0, 256, 192);
-              p_glEnable(GL_BLEND);
-              p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-              p_glUseProgram(prog_best);
-              p_glActiveTexture(GL_TEXTURE0);
-              p_glBindTexture(GL_TEXTURE_2D, tex_bg256);
-              p_glBindBuffer(GL_ARRAY_BUFFER, vbo_2d);
-              p_glEnableVertexAttribArray(0);
-              p_glEnableVertexAttribArray(1);
-              p_glEnableVertexAttribArray(2);
-              p_glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 32, (const void *)0);
-              p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 32, (const void *)8);
-              p_glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 32, (const void *)16);
-              for (int i = 0; i < 3; i++) { p_glClear(GL_COLOR_BUFFER_BIT); p_glDrawArrays(GL_TRIANGLES, 0, 4 * 6); p_glFinish(); }
-              double w0 = now_ms(CLOCK_MONOTONIC), c0 = now_ms(CLOCK_THREAD_CPUTIME_ID);
-              for (int i = 0; i < NFRAMES; i++) {
-                  p_glClear(GL_COLOR_BUFFER_BIT);
-                  p_glDrawArrays(GL_TRIANGLES, 0, 4 * 6);
-                  p_glFinish();
+                  for (int filt = 0; filt < 2; filt++) {
+                      GLint fmode = (filt == 0) ? GL_NEAREST : GL_LINEAR;
+                      p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, fmode);
+                      p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, fmode);
+                      for (int i = 0; i < 3; i++) { p_glDrawArrays(GL_TRIANGLES, 0, 6); p_glFinish(); }
+                      double w0 = now_ms(CLOCK_MONOTONIC), c0 = now_ms(CLOCK_THREAD_CPUTIME_ID);
+                      for (int i = 0; i < NFRAMES; i++) {
+                          p_glDrawArrays(GL_TRIANGLES, 0, 6);
+                          p_glFinish();
+                      }
+                      printf("  3D.%d) 256x192->320x240 0-Branch ASM (%-7s)       : Wall = %6.2f ms | CPU = %5.2f ms (was  4.83 ms)\n",
+                             filt + 1, (filt == 0) ? "NEAREST" : "LINEAR",
+                             (now_ms(CLOCK_MONOTONIC) - w0) / NFRAMES, (now_ms(CLOCK_THREAD_CPUTIME_ID) - c0) / NFRAMES);
+                  }
               }
-              printf("  3A) 1x NDS 2D Screen (4x 256x192 Blended BG Layers) : Wall = %6.2f ms | CPU = %5.2f ms\n",
-                     (now_ms(CLOCK_MONOTONIC) - w0) / NFRAMES, (now_ms(CLOCK_THREAD_CPUTIME_ID) - c0) / NFRAMES);
 
-              for (int i = 0; i < 3; i++) { p_glClear(GL_COLOR_BUFFER_BIT); p_glDrawArrays(GL_TRIANGLES, 0, BG_VERTS + SPR_VERTS); p_glFinish(); }
-              w0 = now_ms(CLOCK_MONOTONIC); c0 = now_ms(CLOCK_THREAD_CPUTIME_ID);
-              for (int i = 0; i < NFRAMES; i++) {
-                  p_glClear(GL_COLOR_BUFFER_BIT);
-                  p_glBufferData(GL_ARRAY_BUFFER, sizeof(Vtx32_Float) * (BG_VERTS + SPR_VERTS), v2d, GL_DYNAMIC_DRAW);
-                  p_glDrawArrays(GL_TRIANGLES, 0, BG_VERTS + SPR_VERTS);
-                  p_glFinish();
+              /* 3E: Asymmetric Co-Op (VR5: Engine A 3D+2D || 800 MHz ARM: Engine B 2D + CPU) */
+              if (prog_2d_asm && active_3d) {
+                  uint32_t *cpu_sub_fb = (uint32_t *)calloc(256 * 192 / 4, sizeof(uint32_t));
+                  double cw0 = now_ms(CLOCK_MONOTONIC);
+                  for (int i = 0; i < NFRAMES; i++) simulate_arm_subscreen_2d(cpu_sub_fb, 35);
+                  double arm_only_ms = (now_ms(CLOCK_MONOTONIC) - cw0) / NFRAMES;
+
+                  p_glBindFramebuffer(GL_FRAMEBUFFER, fbo_rgba);
+                  p_glViewport(0, 0, 256, 192);
+                  double gw0 = now_ms(CLOCK_MONOTONIC);
+                  for (int i = 0; i < NFRAMES; i++) {
+                      p_glClear(GL_COLOR_BUFFER_BIT);
+                      p_glDisable(GL_BLEND);
+                      p_glUseProgram(active_3d);
+                      p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, tex_565);
+                      p_glBindBuffer(GL_ARRAY_BUFFER, vbo_dyn16);
+                      p_glEnableVertexAttribArray(0); p_glEnableVertexAttribArray(1); p_glEnableVertexAttribArray(2);
+                      p_glVertexAttribPointer(0, 3, GL_SHORT, GL_TRUE, 16, (const void *)0);
+                      p_glVertexAttribPointer(1, 2, GL_SHORT, GL_TRUE, 16, (const void *)8);
+                      p_glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, 16, (const void *)12);
+                      p_glDrawArrays(GL_TRIANGLES, 0, 600 * 3);
+
+                      p_glEnable(GL_BLEND);
+                      p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                      p_glUseProgram(prog_2d_asm);
+                      p_glBindTexture(GL_TEXTURE_2D, tex_bg256);
+                      p_glBindBuffer(GL_ARRAY_BUFFER, vbo_bgz);
+                      p_glDisableVertexAttribArray(2);
+                      p_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, (int)sizeof(Vtx36_FloatZ), (const void *)0);
+                      p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, (int)sizeof(Vtx36_FloatZ), (const void *)12);
+                      p_glDrawArrays(GL_TRIANGLES, 0, 3 * 6);
+                      p_glFinish();
+                  }
+                  double vr5_engA_ms = (now_ms(CLOCK_MONOTONIC) - gw0) / NFRAMES;
+
+                  double pw0 = now_ms(CLOCK_MONOTONIC);
+                  for (int i = 0; i < NFRAMES; i++) {
+                      p_glClear(GL_COLOR_BUFFER_BIT);
+                      p_glDisable(GL_BLEND);
+                      p_glUseProgram(active_3d);
+                      p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, tex_565);
+                      p_glBindBuffer(GL_ARRAY_BUFFER, vbo_dyn16);
+                      p_glEnableVertexAttribArray(0); p_glEnableVertexAttribArray(1); p_glEnableVertexAttribArray(2);
+                      p_glVertexAttribPointer(0, 3, GL_SHORT, GL_TRUE, 16, (const void *)0);
+                      p_glVertexAttribPointer(1, 2, GL_SHORT, GL_TRUE, 16, (const void *)8);
+                      p_glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, 16, (const void *)12);
+                      p_glDrawArrays(GL_TRIANGLES, 0, 600 * 3);
+
+                      p_glEnable(GL_BLEND);
+                      p_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                      p_glUseProgram(prog_2d_asm);
+                      p_glBindTexture(GL_TEXTURE_2D, tex_bg256);
+                      p_glBindBuffer(GL_ARRAY_BUFFER, vbo_bgz);
+                      p_glDisableVertexAttribArray(2);
+                      p_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, (int)sizeof(Vtx36_FloatZ), (const void *)0);
+                      p_glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, (int)sizeof(Vtx36_FloatZ), (const void *)12);
+                      p_glDrawArrays(GL_TRIANGLES, 0, 3 * 6);
+                      p_glFlush();
+
+                      simulate_arm_subscreen_2d(cpu_sub_fb, 35);
+                      p_glFinish();
+                  }
+                  double parallel_ms = (now_ms(CLOCK_MONOTONIC) - pw0) / NFRAMES;
+                  printf("\n  3E) ASYMMETRIC CO-OP (VR5: Engine A 3D+2D || ARM: Engine B 2D):\n");
+                  printf("      VR5 Engine A (600-tri 3D + 3x 2D BG) alone : %6.2f ms\n", vr5_engA_ms);
+                  printf("      ARM Engine B (Sub-Screen 2D + CPU)   alone : %6.2f ms\n", arm_only_ms);
+                  printf("      Sequential Sum                             : %6.2f ms\n", vr5_engA_ms + arm_only_ms);
+                  printf("      PARALLEL OVERLAPPED (VR5 || ARM 800 MHz)   : %6.2f ms (Saved %.2f ms/frame!)\n",
+                         parallel_ms, (vr5_engA_ms + arm_only_ms) - parallel_ms);
+                  free(cpu_sub_fb);
               }
-              printf("  3B) Dual 2D (8x BG Layers + 128 OAM Sprites + VBO)  : Wall = %6.2f ms | CPU = %5.2f ms\n",
-                     (now_ms(CLOCK_MONOTONIC) - w0) / NFRAMES, (now_ms(CLOCK_THREAD_CPUTIME_ID) - c0) / NFRAMES);
 
-              p_glDisable(GL_BLEND);
-              p_glUseProgram(prog_pal8);
-              p_glUniform1i(p_glGetUniformLocation(prog_pal8, "u_idx"), 0);
-              p_glUniform1i(p_glGetUniformLocation(prog_pal8, "u_pal"), 1);
-              p_glActiveTexture(GL_TEXTURE0); p_glBindTexture(GL_TEXTURE_2D, tex_idx8);
-              p_glActiveTexture(GL_TEXTURE1); p_glBindTexture(GL_TEXTURE_2D, tex_pal256);
-              for (int i = 0; i < 3; i++) { p_glClear(GL_COLOR_BUFFER_BIT); p_glDrawArrays(GL_TRIANGLES, 0, 4 * 6); p_glFinish(); }
-              w0 = now_ms(CLOCK_MONOTONIC); c0 = now_ms(CLOCK_THREAD_CPUTIME_ID);
-              for (int i = 0; i < NFRAMES; i++) {
-                  p_glClear(GL_COLOR_BUFFER_BIT);
-                  p_glDrawArrays(GL_TRIANGLES, 0, 4 * 6);
-                  p_glFinish();
-              }
-              printf("  3C) 4x GPU-Native 8bpp Index + 256x1 Palette LUT    : Wall = %6.2f ms | CPU = %5.2f ms\n",
-                     (now_ms(CLOCK_MONOTONIC) - w0) / NFRAMES, (now_ms(CLOCK_THREAD_CPUTIME_ID) - c0) / NFRAMES);
-
-              GLuint fbo_320 = 0, tex_320 = 0;
-              make_fbo(320, 240, 1, &fbo_320, &tex_320);
-              p_glBindFramebuffer(GL_FRAMEBUFFER, fbo_320);
-              p_glViewport(0, 0, 320, 240);
-              p_glUseProgram(prog_best);
-              p_glActiveTexture(GL_TEXTURE0);
-              p_glBindTexture(GL_TEXTURE_2D, fbo_rgba_tex);
-              p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-              p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-              for (int i = 0; i < 3; i++) { p_glDrawArrays(GL_TRIANGLES, 0, 6); p_glFinish(); }
-              w0 = now_ms(CLOCK_MONOTONIC); c0 = now_ms(CLOCK_THREAD_CPUTIME_ID);
-              for (int i = 0; i < NFRAMES; i++) {
-                  p_glDrawArrays(GL_TRIANGLES, 0, 6);
-                  p_glFinish();
-              }
-              printf("  3D) 256x192 -> 320x240 Bilinear Upscale Pass        : Wall = %6.2f ms | CPU = %5.2f ms\n",
-                     (now_ms(CLOCK_MONOTONIC) - w0) / NFRAMES, (now_ms(CLOCK_THREAD_CPUTIME_ID) - c0) / NFRAMES);
-
-              free(recovered_asm);
-              free(idx_buf);
-              free(v2d);
-              free(b_f32); free(b_u8col); free(b_s16uv); free(b_s16pos); free(b_16norm); free(b_16raw);
-              printf("\n=== Probe Complete ===\n");
+              free(b_f32);
+              free(b_16);
+              printf("\n=== Probe v5 Complete ===\n");
               return 0;
           }
           EOF_C
@@ -1111,27 +1257,27 @@ jobs:
               -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector \
               -static-libgcc \
               -Wl,--disable-new-dtags,-rpath,/opt/vr5_gl/glibc_bridge \
-              vr5_verify_probe.c -o vr5_verify_probe -ldl
+              vr5_verify_probe_v5.c -o vr5_verify_probe_v5 -ldl
 
-            arm-linux-gnueabi-strip --strip-unneeded vr5_verify_probe
+            arm-linux-gnueabi-strip --strip-unneeded vr5_verify_probe_v5
 
-            echo "=== ELF Dynamic Tags (RPATH / NEEDED) ==="
-            arm-linux-gnueabi-readelf -d vr5_verify_probe | grep -E "NEEDED|RPATH|RUNPATH" || true
+            echo "=== ELF Dynamic Tags ==="
+            arm-linux-gnueabi-readelf -d vr5_verify_probe_v5 | grep -E "NEEDED|RPATH|RUNPATH" || true
 
-            echo "=== GLIBC Symbol Version Audit (Must all be <= GLIBC_2.17) ==="
-            arm-linux-gnueabi-objdump -T vr5_verify_probe | grep "GLIBC_" | tee glibc_audit.txt
+            echo "=== GLIBC Symbol Version Audit (Must be <= GLIBC_2.17) ==="
+            arm-linux-gnueabi-objdump -T vr5_verify_probe_v5 | grep "GLIBC_" | tee glibc_audit.txt
             if grep -E "GLIBC_2\.(1[89]|[2-9][0-9])" glibc_audit.txt; then
-              echo "FATAL: Found symbol requiring > GLIBC_2.17!"
+              echo "FATAL: Found symbol exceeding GLIBC_2.17!"
               exit 1
             fi
             echo "PASS: Zero symbols exceed GLIBC_2.17."
           '
 
-      - name: Upload LeapsterGS VR5 Verify Probe Artifact
+      - name: Upload LeapsterGS VR5 Verify Probe v5 Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vr5_deep_dive_leapstergs_v4
+          name: vr5_deep_dive_leapstergs_v5
           path: |
-            build_out/vr5_verify_probe
+            build_out/vr5_verify_probe_v5
             build_out/glibc_audit.txt
           if-no-files-found: error
