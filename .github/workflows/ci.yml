@@ -1,4 +1,4 @@
-name: Unified Step 45 (v2) - Build DSperate LeapsterGS Core (Native 192p + O(1) Intrusive-LRU TexCache + De-Bloated Core + Full Optional Telemetry)
+name: Unified Step 45 (v3) - Build DSperate LeapsterGS Core (Native 192p + O(1) Intrusive-LRU TexCache + De-Bloated Core + Full Optional Telemetry)
 
 on:
   workflow_dispatch:
@@ -218,54 +218,48 @@ jobs:
           tc_path = "dsperate_src/src/core/gpu/texcache.h"
           tc_new = open(tc_path, "r", encoding="utf-8").read()
           tc_new, n_tc = re.subn(r"BUDGET_BYTES\s*=\s*24u\s*<<\s*20", "BUDGET_BYTES = 12u << 19", tc_new, count=1)
-          lru_link_def = (
+          lru_node_def = (
               "\\1\n"
-              "    struct LruLink {\n"
-              "      u64 key = 0;\n"
-              "      Entry* prev = nullptr;\n"
-              "      Entry* next = nullptr;\n"
-              "      bool linked = false;\n"
-              "      LruLink() = default;\n"
-              "      LruLink(const LruLink&) noexcept {}\n"
-              "      LruLink(LruLink&&) noexcept {}\n"
-              "      LruLink& operator=(const LruLink&) noexcept { return *this; }\n"
-              "      LruLink& operator=(LruLink&&) noexcept { return *this; }\n"
+              "    struct LruNode {\n"
+              "      LruNode* prev;\n"
+              "      LruNode* next;\n"
+              "      Entry*   entry = nullptr;\n"
+              "      u64      key = 0;\n"
+              "      LruNode() noexcept : prev(this), next(this) {}\n"
+              "      LruNode(const LruNode&) noexcept : prev(this), next(this) {}\n"
+              "      LruNode(LruNode&&) noexcept : prev(this), next(this) {}\n"
+              "      LruNode& operator=(const LruNode&) noexcept { return *this; }\n"
+              "      LruNode& operator=(LruNode&&) noexcept { return *this; }\n"
+              "      void unlink() noexcept { prev->next = next; next->prev = prev; prev = next = this; }\n"
+              "      ~LruNode() noexcept { unlink(); }\n"
               "    } lru_;"
           )
-          tc_new, n_tce = re.subn(r"(\bstruct\s+Entry\s*\{)", lru_link_def, tc_new, count=1)
+          tc_new, n_tce = re.subn(r"(\bstruct\s+Entry\s*\{)", lru_node_def, tc_new, count=1)
           lru_methods_def = (
-              "\\1\n"
-              "  u64 last_key_ = ~u64{0};\n"
+              "u64 last_key_ = ~u64{0};\n"
               "  Entry* last_entry_ = nullptr;\n"
-              "  Entry* lru_head_ = nullptr;\n"
-              "  Entry* lru_tail_ = nullptr;\n"
-              "  void lru_unlink(Entry* e) noexcept {\n"
-              "    if (!e->lru_.linked) return;\n"
-              "    if (e->lru_.prev) e->lru_.prev->lru_.next = e->lru_.next; else lru_head_ = e->lru_.next;\n"
-              "    if (e->lru_.next) e->lru_.next->lru_.prev = e->lru_.prev; else lru_tail_ = e->lru_.prev;\n"
-              "    e->lru_.prev = e->lru_.next = nullptr;\n"
-              "    e->lru_.linked = false;\n"
-              "  }\n"
+              "  Entry::LruNode lru_root_;\n"
               "  void lru_touch(u64 k, Entry* e) noexcept {\n"
-              "    e->lru_.key = k;\n"
-              "    if (e->lru_.linked) {\n"
-              "      if (e == lru_tail_) return;\n"
-              "      if (e->lru_.prev) e->lru_.prev->lru_.next = e->lru_.next; else lru_head_ = e->lru_.next;\n"
-              "      e->lru_.next->lru_.prev = e->lru_.prev;\n"
-              "    } else {\n"
-              "      e->lru_.linked = true;\n"
+              "    Entry::LruNode& n = e->lru_;\n"
+              "    n.key = k;\n"
+              "    n.entry = e;\n"
+              "    if (lru_root_.prev != &n) {\n"
+              "      n.prev->next = n.next;\n"
+              "      n.next->prev = n.prev;\n"
+              "      n.prev = lru_root_.prev;\n"
+              "      n.next = &lru_root_;\n"
+              "      lru_root_.prev->next = &n;\n"
+              "      lru_root_.prev = &n;\n"
               "    }\n"
-              "    e->lru_.prev = lru_tail_;\n"
-              "    e->lru_.next = nullptr;\n"
-              "    if (lru_tail_) lru_tail_->lru_.next = e; else lru_head_ = e;\n"
-              "    lru_tail_ = e;\n"
               "  }\n"
-              "  const Entry& lru_ret(u64 k, Entry& e) noexcept {\n"
+              "  Entry& lru_ret(u64 k, const Entry& ce) noexcept {\n"
+              "    Entry& e = const_cast<Entry&>(ce);\n"
               "    last_key_ = k;\n"
               "    last_entry_ = &e;\n"
               "    lru_touch(k, &e);\n"
               "    return e;\n"
-              "  }"
+              "  }\n"
+              "  \\1"
           )
           tc_new, n_tcm = re.subn(r"(std::unordered_map<u64,\s*Entry>\s+entries_;)", lru_methods_def, tc_new, count=1)
           assert n_tc == 1 and n_tce == 1 and n_tcm == 1
@@ -289,35 +283,58 @@ jobs:
             const bool over_hard = (bytes_ > (13u << 19)); // 6.5 MB hard ceiling for sudden huge room loads
             const unsigned max_evict = over_hard ? 256u : 8u;
             unsigned evicted = 0u;
-            while (lru_head_ != nullptr && bytes_ > TARGET_BYTES && evicted < max_evict) {
-              Entry* victim = lru_head_;
+            while (lru_root_.next != &lru_root_ && bytes_ > TARGET_BYTES && evicted < max_evict) {
+              Entry* victim = lru_root_.next->entry;
               if (!over_hard && victim->used >= frame_) break;
-              lru_unlink(victim);
               if (victim == last_entry_) { last_key_ = ~u64{0}; last_entry_ = nullptr; }
               const u64 vk = victim->lru_.key;
               const size_t eb = victim->texels.size() * 4u + victim->copy.size();
               bytes_ = (bytes_ > eb) ? (bytes_ - eb) : 0u;
+              victim->lru_.unlink();
               entries_.erase(vk);
               ++evicted;
             }
-            if (entries_.empty()) { bytes_ = 0u; lru_head_ = lru_tail_ = nullptr; }
+            if (entries_.empty()) bytes_ = 0u;
           }"""
           tcc_txt = tcc_txt[:m_tcbf.start()] + new_tcbf + tcc_txt[tcbf_close + 1:]
           tcc_txt, n_tcc = re.subn(
               r"void\s+TextureCache::clear\s*\(\s*\)\s*\{\s*entries_\.clear\(\)\s*;\s*bytes_\s*=\s*0\s*;\s*\}",
-              "void TextureCache::clear() { entries_.clear(); bytes_ = 0; last_key_ = ~u64{0}; last_entry_ = nullptr; lru_head_ = lru_tail_ = nullptr; ::malloc_trim(0); }",
+              "void TextureCache::clear() { entries_.clear(); bytes_ = 0; last_key_ = ~u64{0}; last_entry_ = nullptr; ::malloc_trim(0); }",
               tcc_txt, count=1
           )
-          m_tcl = re.search(r"\bTextureCache::lookup\s*\([^;{}]*\)\s*\{", tcc_txt)
-          assert m_tcl, "TextureCache::lookup not found"
-          tcl_body, tcl_close = span_block(tcc_txt, m_tcl.end())
-          tcl_body, n_tcret = re.subn(r"\breturn\s+([^;]+);", r"return lru_ret(k, \1);", tcl_body)
+          def wrap_outer_entry_returns(fn_body):
+              skip_spans = []
+              for m_lam in re.finditer(r"(?<![A-Za-z0-9_)\]])\[[^\[\];{}]*\]\s*(?:\([^;{}]*\)\s*)?(?:mutable\s*)?(?:noexcept\s*)?(?:->\s*[^{;]+?)?\{", fn_body):
+                  _, l_close = span_block(fn_body, m_lam.end())
+                  skip_spans.append((m_lam.start(), l_close + 1))
+              out, last_i, cnt = [], 0, 0
+              for m_ret in re.finditer(r"\breturn\s+([^;]+);", fn_body):
+                  if any(lo <= m_ret.start() < hi for lo, hi in skip_spans):
+                      continue
+                  out.append(fn_body[last_i:m_ret.start()])
+                  out.append(f"return lru_ret(k, {m_ret.group(1).strip()});")
+                  last_i = m_ret.end()
+                  cnt += 1
+              out.append(fn_body[last_i:])
+              return "".join(out), cnt
+
+          m_tckey = re.search(r"const\s+u64\s+k\s*=\s*key\(fmt,\s*base,\s*width,\s*height,\s*texpal,\s*alpha0\);", tcc_txt)
+          assert m_tckey, "key(...) anchor not found in texcache.cpp"
+          _bp, _bd = m_tckey.start() - 1, 1
+          while _bp >= 0 and _bd > 0:
+              if tcc_txt[_bp] == '}': _bd += 1
+              elif tcc_txt[_bp] == '{': _bd -= 1
+              _bp -= 1
+          assert _bd == 0, "Enclosing brace for key(...) not found"
+          tcl_open = _bp + 2
+          tcl_raw_body, tcl_close = span_block(tcc_txt, tcl_open)
+          tcl_body, n_tcret = wrap_outer_entry_returns(tcl_raw_body)
           tcl_body, n_tcf1 = re.subn(
               r"(const\s+u64\s+k\s*=\s*key\(fmt,\s*base,\s*width,\s*height,\s*texpal,\s*alpha0\);)",
               r"\1\n  if (__builtin_expect(k == last_key_ && last_entry_ != nullptr && last_entry_->validated == frame_, 1)) { last_entry_->used = frame_; lru_touch(k, last_entry_); return *last_entry_; }",
               tcl_body, count=1
           )
-          tcc_txt = tcc_txt[:m_tcl.end()] + tcl_body + tcc_txt[tcl_close:]
+          tcc_txt = tcc_txt[:tcl_open] + tcl_body + tcc_txt[tcl_close:]
           tcc_txt, n_tcdec_cnt = re.subn(r"\+\+decodes_;", "++decodes_; ++g_leap_diag_tex_decodes;", tcc_txt)
           m_tcag = re.search(
               r"e\.alpha_grid\s*=\s*alpha_grid_of\([^;]+;\s*e\.transparent\s*=\s*e\.alpha_grid\s*!=\s*0\s*;\s*if\s*\(\s*e\.fmt\s*==\s*1\s*\|\|\s*e\.fmt\s*==\s*6\s*\)\s*\{",
@@ -346,6 +363,7 @@ jobs:
           pt_path = "dsperate_src/src/core/mem/page_table.h"
           pt_txt = open(pt_path, "r", encoding="utf-8").read()
           pt_hdr = (
+              '#include <cstdint>\n'
               '#include <cstring>\n'
               '#include <sys/mman.h>\n'
               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_smc_gen;\n'
@@ -2959,7 +2977,7 @@ jobs:
           g3dh_new, n_gxpw = re.subn(
               r"(void\s+gx_port_write\s*\(\s*u32\s+addr\s*,\s*u32\s+value\s*\)\s*\{[^}]*?if\s*\(\s*!geometry_on_\s*\)\s*return\s*;)",
               r"\1\n    ++g_leap_3d_fifo_words; g_leap_3d_active_frame = 1u;",
-              g3dh_new, count=1
+              g3dh_raw, count=1
           )
           assert n_gxpw == 1
           open(g3dh_path, "w", encoding="utf-8").write(g3dh_new)
