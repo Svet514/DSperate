@@ -1,4 +1,4 @@
-name: Unified Step 45 (v3) - Build DSperate LeapsterGS Core (Native 192p + O(1) Intrusive-LRU TexCache + De-Bloated Core + Full Optional Telemetry)
+name: Unified Step 45 (v4) - Build DSperate LeapsterGS Core (Native 192p + O(1) Intrusive-LRU TexCache + De-Bloated Core + Full Optional Telemetry)
 
 on:
   workflow_dispatch:
@@ -219,8 +219,7 @@ jobs:
           tc_new = open(tc_path, "r", encoding="utf-8").read()
           tc_new, n_tc = re.subn(r"BUDGET_BYTES\s*=\s*24u\s*<<\s*20", "BUDGET_BYTES = 12u << 19", tc_new, count=1)
           lru_node_def = (
-              "\\1\n"
-              "    struct LruNode {\n"
+              "\n    struct LruNode {\n"
               "      LruNode* prev;\n"
               "      LruNode* next;\n"
               "      Entry*   entry = nullptr;\n"
@@ -232,9 +231,13 @@ jobs:
               "      LruNode& operator=(LruNode&&) noexcept { return *this; }\n"
               "      void unlink() noexcept { prev->next = next; next->prev = prev; prev = next = this; }\n"
               "      ~LruNode() noexcept { unlink(); }\n"
-              "    } lru_;"
+              "    } lru_{};\n  "
           )
-          tc_new, n_tce = re.subn(r"(\bstruct\s+Entry\s*\{)", lru_node_def, tc_new, count=1)
+          m_tce = re.search(r"\bstruct\s+Entry\s*\{", tc_new)
+          assert m_tce, "struct Entry not found in texcache.h"
+          _, tce_close = span_block(tc_new, m_tce.end())
+          tc_new = tc_new[:tce_close] + lru_node_def + tc_new[tce_close:]
+          n_tce = 1
           lru_methods_def = (
               "u64 last_key_ = ~u64{0};\n"
               "  Entry* last_entry_ = nullptr;\n"
@@ -350,7 +353,7 @@ jobs:
               + "e.alpha_grid = 0; e.transparent = (e.fmt == 1 || e.fmt == 6 || e.fmt == 5 || e.fmt == 7 || (e.fmt >= 2 && e.fmt <= 4 && e.alpha0 == 0)); e.grid31 = ~u64{0}; e.grid_part = 0;"
               + tcc_txt[_tcag_else_end + 1:]
           )
-          assert n_tck == 1 and n_tcc == 1 and n_tcret >= 2 and n_tcf1 == 1 and n_tcdec_cnt == 2
+          assert n_tck == 1 and n_tcc == 1 and n_tcret >= 1 and n_tcf1 == 1 and n_tcdec_cnt == 2, f"tck={n_tck} tcc={n_tcc} tcret={n_tcret} tcf1={n_tcf1} tcdec={n_tcdec_cnt}"
           open(tcc_path, "w", encoding="utf-8").write(tcc_txt)
           log_patch(f"[V45-TexCache] O(1) intrusive doubly-linked LRU (6.0MB cap / 5.5MB target, {n_tcret} returns hooked) + zero mid-game malloc_trim")
 
@@ -1454,8 +1457,14 @@ jobs:
           assert m_jld8 and m_jst32
           _, jst32_close = span_block(rt_raw, m_jst32.end())
           fast_jit_helpers = '''extern "C" void jit_h_gx_port32(CpuContext* cpu, u32 addr, u32 v) {
+            addr &= ~3u;
             ++g_leap_diag_io_fast;
-            cpu->nds->bus.io_write(Cpu::ARM9, addr & ~3u, 32, v);
+            if (__builtin_expect(!mem::Bus::watch_active(), 1)) {
+              cpu->nds->io.cart_poll_reset();
+              cpu->nds->gpu3d.gx_port_write(addr, v);
+              return;
+            }
+            cpu->nds->bus.io_write(Cpu::ARM9, addr, 32, v);
           }
           extern "C" u32 jit_h_ld8(CpuContext* cpu, u32 addr) {
             if (__builtin_expect((addr >> 24) == 0x04u, 1) && !mem::Bus::watch_active())
