@@ -1,4 +1,4 @@
-name: Unified Step 46 (VR5 Step A) - Build DSperate LeapsterGS Core (VR5 GPU Sharp-Bilinear Async Upscale + V45 Fixes + GPU/CPU Telemetry)
+name: Unified Step 47 (VR5 Step A v2) - Build DSperate LeapsterGS Core (Zero-Config libvr5_boot Loader + MLC fb0 Guard + Fast-Boot + 2D Top Auto-Peek)
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step46-vr5a-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step47-vr5a-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
     steps:
       - name: Clone Upstream DSperate & dsperate-lr
         run: |
-          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step46_audit.txt build_dsperate_step46.log
+          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step47_audit.txt build_dsperate_step47.log
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/beebono/DSperate.git dsperate_src
           git clone --depth 1 https://github.com/thwonp/dsperate-lr.git dsperate_lr_src
           {
@@ -24,7 +24,7 @@ jobs:
             git -C dsperate_src log -1 --format="%H (%ci) %s"
             echo -n "thwonp/dsperate-lr: "
             git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-          } > dsperate_step46_audit.txt
+          } > dsperate_step47_audit.txt
 
       - name: Generate dsperate_libretro.info
         run: |
@@ -40,7 +40,7 @@ jobs:
           database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
           license = "GPLv3+"
           permissions = "dynarec_optional"
-          display_version = "v4.2.0-leapstergs-unified-v46-vr5a"
+          display_version = "v4.2.0-leapstergs-unified-v47-vr5a"
           supports_no_game = "false"
           firmware_count = 3
           firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -54,12 +54,12 @@ jobs:
           firmware2_opt = "true"
           INFO_EOF
 
-      - name: Patch DSperate Core (Unified Step 46 VR5 GPU Step-A Upscale + Zero Mid-Game malloc_trim + Fast Poll Io::read)
+      - name: Patch DSperate Core (Unified Step 47 Zero-Config VR5 Loader + MLC fb0 Guard + 12-Frame Fast-Boot + 2D Auto-Peek)
         run: |
           python3 - << 'PYEOF'
           import os, re
 
-          audit = open("dsperate_step46_audit.txt", "a", encoding="utf-8")
+          audit = open("dsperate_step47_audit.txt", "a", encoding="utf-8")
           def log_patch(msg):
               print(msg)
               audit.write(msg + "\n")
@@ -72,7 +72,7 @@ jobs:
                   p += 1
               return txt[open_brace_end:p - 1], p - 1
 
-          audit.write("\n=== UNIFIED STEP 45 LEAPSTERGS CORE PATCHES (NATIVE 192P + O(1) INTRUSIVE-LRU TEXCACHE + DE-BLOATED CORE + FULL OPTIONAL TELEMETRY) ===\n")
+          audit.write("\n=== UNIFIED STEP 47 LEAPSTERGS CORE PATCHES (ZERO-CONFIG VR5 STEP-A + MLC FB0 GUARD + 12-FRAME FAST-BOOT + 2D TOP AUTO-PEEK) ===\n")
 
           # 1. CMake toolchain & GCC-8 flag cleanups:
           #    Why: LeapsterGS runs an ARMv7 Cortex-A9 + VFPv3-D16 (no NEON) under softfp ABI and GLIBC 2.17.
@@ -1796,7 +1796,7 @@ jobs:
           assert m_cev
           ce_arg = m_cev.group(1)
           cev_wrap = f"""void Io::cart_event(u32 {ce_arg}) {{
-            if ({ce_arg} == 1u && !nds_.dsi && g_leap_cart_burst && nds_.frame_count > 180u &&
+            if ({ce_arg} == 1u && !nds_.dsi && g_leap_cart_burst && nds_.frame_count > 12u &&
                 !nds_.sched.in_dma() && nds_.sched.running() == nullptr &&
                 (nds_.dma.any_running(Cpu::ARM9) || nds_.dma.any_running(Cpu::ARM7))) {{
               unsigned _n = 0u;
@@ -2330,7 +2330,7 @@ jobs:
           no_hb_irq = "(((nds_.io.dispstat[0] | nds_.io.dispstat[1]) & 0x10u) == 0u)"
           hb_stride = f"({pure_2d_skp} ? ((line_ & 31u) != 0u) : ((line_ & 15u) != 0u))"
           coal_c = (
-              f"(g_leap_coalesce_hblank && nds_.frame_count > 180u && "
+              f"(g_leap_coalesce_hblank && nds_.frame_count > 12u && "
               f"((line_ >= 193u && line_ <= 260u{excl_vb} && (g_leap_hb_poll_guard == 0u || skip_frame_) && ({no_hb_irq} || (skip_frame_ && g_leap_skip_hb_irq))) || "
               f"(line_ >= 1u && line_ <= 190u && {skp_vis} && ({no_hb_irq} || (g_leap_skip_hb_irq && {hb_stride})))))"
           )
@@ -2972,7 +2972,7 @@ jobs:
           namespace ds::spu {
           void Spu::leap_sync_rate() {
             if (nds_.dsi) return;
-            const unsigned sh = (nds_.frame_count > 180u && ((cap_[0].cnt | cap_[1].cnt) & 0x80u) == 0u) ? g_leap_spu_shift : 0u;
+            const unsigned sh = (nds_.frame_count > 12u && ((cap_[0].cnt | cap_[1].cnt) & 0x80u) == 0u) ? g_leap_spu_shift : 0u;
             if (sh != g_leap_spu_active_shift || mix_period_ != (MIX_PERIOD << sh)) {
               mix_period_ = MIX_PERIOD << sh;
               timer_step_ = TIMER_STEP << sh;
@@ -3822,8 +3822,8 @@ jobs:
           audit.close()
           PYEOF
           cat << 'LR_EOF' > dsperate_lr_src/src/libretro.cpp
-          // SPDX-License-Identifier: GPL-3.0-or-later
-          // DSperate LeapsterGS Unified v45 Libretro Frontend (Native 192p + O(1) Intrusive-LRU TexCache + De-Bloated Core + Full Optional Telemetry)
+                 // SPDX-License-Identifier: GPL-3.0-or-later
+          // DSperate LeapsterGS Unified v47 Libretro Frontend (Native 192p + O(1) Intrusive-LRU TexCache + De-Bloated Core + Full Optional Telemetry)
           #include "libretro.h"
           #include "core/nds.h"
           #include "core/host_cores.h"
@@ -3848,7 +3848,11 @@ jobs:
           #include <malloc.h>
           #include <dirent.h>
           #include <dlfcn.h>
+          #include <fcntl.h>
+          #include <sys/ioctl.h>
+          #include <linux/fb.h>
           #include <sys/stat.h>
+          #include "vr5_boot_blob.h"
           #include <sys/time.h>
           #include <unistd.h>
           #include <memory>
@@ -4036,6 +4040,8 @@ jobs:
           uint64_t t_vr5_up_us = 0, t_vr5_kk_us = 0, t_vr5_wt_us = 0, t_vr5_rb_us = 0;
           bool t_vr5_probed_sec = false;
           Vr5Mode cfg_vr5_mode = Vr5Mode::SharpAsync;
+          bool auto_peek_top_on = true;
+          unsigned peek_top_state = 0u;
           uint32_t t_sec = 0, t_fps = 0, t_prof_f = 0, t_prof_r = 0, t_vreal = 0, t_vskp = 0, t_aud_in = 0, t_grains = 0, t_tch_f = 0;
           int t_last_tx = -1, t_last_ty = -1;
 
@@ -4502,11 +4508,12 @@ jobs:
             static constexpr unsigned V_GL_COLOR_ATTACHMENT0       = 0x8CE0;
             static constexpr unsigned V_GL_FRAMEBUFFER_COMPLETE    = 0x8CD5;
 
-            bool attempted = false;
-            bool ready     = false;
-            char fail_reason[48] = "not_inited";
+            bool attempted     = false;
+            bool ready         = false;
+            bool used_win_surf = false;
+            char fail_reason[160] = "not_inited";
 
-            void *h_egl = nullptr, *h_vr5 = nullptr, *h_gles = nullptr;
+            void *h_boot = nullptr, *h_egl = nullptr, *h_vr5 = nullptr, *h_gles = nullptr;
             void *dpy = nullptr, *surf = nullptr, *ctx = nullptr;
 
             void*    (*p_eglGetDisplay)(void*) = nullptr;
@@ -4592,7 +4599,7 @@ jobs:
             bool     slot_ready[2]       = {false, false};
             bool     slot_stacked[2]     = {false, false};
             bool     fbo_cleared_blk[2]  = {false, false};
-            uint64_t last_gpu_1f_us      = 3520ULL; // Measured live once per 1-sec telemetry window
+            uint64_t last_gpu_1f_us      = 3520ULL;
 
             alignas(16) uint16_t stage565[256 * 192];
 
@@ -4620,27 +4627,23 @@ jobs:
               }
             };
 
-            static void* open_vr5_so(const char* name) {
-              dlerror();
-              void* h = dlopen(name, RTLD_NOW | RTLD_GLOBAL);
-              if (!h && std::strchr(name, '/') == nullptr) {
-                char path[160];
-                std::snprintf(path, sizeof path, "/opt/vr5_gl/glibc_bridge/%s", name);
-                dlerror();
-                h = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+            void set_fail(const char* prefix, const char* detail) {
+              std::snprintf(fail_reason, sizeof fail_reason, "%s:%s", prefix, detail ? detail : "null");
+              for (char* p = fail_reason; *p; ++p) {
+                if (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') *p = '_';
               }
-              return h;
             }
 
             template <typename Fn>
-            static bool sym(void* h, const char* name, Fn& out) {
-              void* p = dlsym(h, name);
+            bool sym(void* h, const char* name, Fn& out) const {
+              void* p = h ? dlsym(h, name) : nullptr;
+              if (!p && h_boot) p = dlsym(h_boot, name);
               if (!p) p = dlsym(RTLD_DEFAULT, name);
               out = reinterpret_cast<Fn>(p);
               return (p != nullptr);
             }
 
-            static void ensure_compiler_wrappers() {
+            static bool prepare_vr5_runtime_files(char* boot_so_path, size_t path_cap) {
               ::mkdir("/tmp/vr5_bin", 0755);
               const char* tools[2] = {"vr5_clang", "vr5_llc"};
               for (int i = 0; i < 2; ++i) {
@@ -4662,6 +4665,18 @@ jobs:
                 std::snprintf(np, sizeof np, "/tmp/vr5_bin:/opt/vr5_gl/glibc_bin:%s", (cur_p && cur_p[0]) ? cur_p : "/usr/bin:/bin");
                 ::setenv("PATH", np, 1);
               }
+
+              char tmp_p[128];
+              std::snprintf(tmp_p, sizeof tmp_p, "/tmp/vr5_bin/libvr5_boot.%d.tmp", int(::getpid()));
+              std::snprintf(boot_so_path, path_cap, "/tmp/vr5_bin/libvr5_boot.so");
+              FILE* bf = std::fopen(tmp_p, "wb");
+              if (!bf) return false;
+              const size_t wr = std::fwrite(kVr5BootSo, 1, sizeof(kVr5BootSo), bf);
+              std::fclose(bf);
+              if (wr != sizeof(kVr5BootSo)) { ::unlink(tmp_p); return false; }
+              ::chmod(tmp_p, 0755);
+              if (::rename(tmp_p, boot_so_path) != 0) { ::unlink(tmp_p); return false; }
+              return true;
             }
 
             unsigned compile_prog(const char* vs_src, const char* fs_src) {
@@ -4711,6 +4726,33 @@ jobs:
               return true;
             }
 
+            uint16_t peek_out_fbo0_px(unsigned x, unsigned y) const {
+              if (out_layout == Vr5OutLayout::Morton64_565) {
+                return static_cast<const volatile uint16_t*>(out_virt[0])[vr5_morton_px_index(x, y, out_tiles_per_row)];
+              }
+              if (out_layout == Vr5OutLayout::Linear565) {
+                return static_cast<const volatile uint16_t*>(out_virt[0])[y * 320u + x];
+              }
+              uint16_t px = 0u;
+              p_glReadPixels(int(x), int(y), 1, 1, V_GL_RGB, V_GL_UNSIGNED_SHORT_5_6_5, &px);
+              return px;
+            }
+
+            bool test_prog_rg(unsigned pr, uint16_t& out_l, uint16_t& out_r) {
+              if (!pr) return false;
+              p_glBindFramebuffer(V_GL_FRAMEBUFFER, out_fbo[0]);
+              p_glViewport(0, 0, 320, 240);
+              p_glUseProgram(pr);
+              p_glActiveTexture(V_GL_TEXTURE0);
+              p_glBindTexture(V_GL_TEXTURE_2D, src_tex[0][0]);
+              p_glBindBuffer(V_GL_ARRAY_BUFFER, vbo_quads);
+              p_glDrawArrays(V_GL_TRIANGLES, 0, 6);
+              p_glFinish();
+              out_l = peek_out_fbo0_px(80u, 120u);
+              out_r = peek_out_fbo0_px(240u, 120u);
+              return (out_l == 0xF800u && out_r == 0x07E0u);
+            }
+
             bool ensure_init() {
               if (ready) return true;
               if (attempted) return false;
@@ -4720,18 +4762,32 @@ jobs:
                 std::snprintf(fail_reason, sizeof fail_reason, "no_dev_ogl_vr5");
                 return false;
               }
-              ensure_compiler_wrappers();
-
-              (void)open_vr5_so("libgcc_s.so.1");
-              (void)open_vr5_so("libm.so.6");
-              (void)open_vr5_so("/opt/vr5_gl/glibc_bridge/libdl.so.0");
-              h_egl  = open_vr5_so("libEGL.so");
-              h_vr5  = h_egl ? open_vr5_so("libvr5.so") : nullptr;
-              h_gles = h_vr5 ? open_vr5_so("libGLESv2.so") : nullptr;
-              if (!h_egl || !h_vr5 || !h_gles) {
-                std::snprintf(fail_reason, sizeof fail_reason, "dlopen_%d%d%d", h_egl ? 1 : 0, h_vr5 ? 1 : 0, h_gles ? 1 : 0);
+              if (::access("/opt/vr5_gl/glibc_bridge/libdl.so.0", R_OK) != 0) {
+                std::snprintf(fail_reason, sizeof fail_reason, "no_glibc_bridge");
                 return false;
               }
+
+              char boot_so_path[128] = {};
+              if (!prepare_vr5_runtime_files(boot_so_path, sizeof boot_so_path)) {
+                std::snprintf(fail_reason, sizeof fail_reason, "write_boot_so_fail");
+                return false;
+              }
+
+              // Load root ELF helper libvr5_boot.so: its own DT_RPATH=/opt/vr5_gl/glibc_bridge
+              // maps libdl.so.0 + libEGL.so + libvr5.so + libGLESv2.so together into RTLD_GLOBAL
+              // before relocation, resolving circular g_IOControlCallSend with zero LD_LIBRARY_PATH!
+              dlerror();
+              h_boot = dlopen(boot_so_path, RTLD_NOW | RTLD_GLOBAL);
+              if (!h_boot) {
+                set_fail("boot_dlopen", dlerror());
+                return false;
+              }
+              h_egl  = dlopen("/opt/vr5_gl/glibc_bridge/libEGL.so", RTLD_NOW | RTLD_NOLOAD | RTLD_GLOBAL);
+              h_vr5  = dlopen("/opt/vr5_gl/glibc_bridge/libvr5.so", RTLD_NOW | RTLD_NOLOAD | RTLD_GLOBAL);
+              h_gles = dlopen("/opt/vr5_gl/glibc_bridge/libGLESv2.so", RTLD_NOW | RTLD_NOLOAD | RTLD_GLOBAL);
+              if (!h_egl)  h_egl  = h_boot;
+              if (!h_vr5)  h_vr5  = h_boot;
+              if (!h_gles) h_gles = h_boot;
 
               bool ok_sym = true;
               ok_sym &= sym(h_egl, "eglGetDisplay", p_eglGetDisplay);
@@ -4793,6 +4849,26 @@ jobs:
                 return false;
               }
 
+              // Snapshot /dev/fb0 (MLC Layer 1) before EGL init so if libEGL touches /dev/fb1
+              // (which shares MLC Layer 1 on LF2000), we restore RetroArch's /dev/fb0 scanout immediately!
+              struct fb_var_screeninfo saved_fb0_var{};
+              bool have_fb0_var = false;
+              const int fd_fb0 = ::open("/dev/fb0", O_RDWR);
+              if (fd_fb0 >= 0 && ::ioctl(fd_fb0, FBIOGET_VSCREENINFO, &saved_fb0_var) == 0) {
+                have_fb0_var = true;
+              }
+              auto restore_fb0_mlc = [&]() {
+                if (fd_fb0 >= 0) {
+                  if (have_fb0_var) {
+                    saved_fb0_var.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+                    (void)::ioctl(fd_fb0, FBIOPUT_VSCREENINFO, &saved_fb0_var);
+                    (void)::ioctl(fd_fb0, FBIOBLANK, FB_BLANK_UNBLANK);
+                    (void)::ioctl(fd_fb0, FBIOPAN_DISPLAY, &saved_fb0_var);
+                  }
+                  ::close(fd_fb0);
+                }
+              };
+
               void* prev_ctx  = p_eglGetCurrentContext ? p_eglGetCurrentContext() : nullptr;
               void* prev_dpy  = (prev_ctx && p_eglGetCurrentDisplay) ? p_eglGetCurrentDisplay() : nullptr;
               void* prev_draw = (prev_ctx && p_eglGetCurrentSurface) ? p_eglGetCurrentSurface(V_EGL_DRAW) : nullptr;
@@ -4802,21 +4878,30 @@ jobs:
               int maj = 0, min = 0;
               if (!p_eglInitialize(dpy, &maj, &min)) {
                 std::snprintf(fail_reason, sizeof fail_reason, "eglInit_fail");
+                restore_fb0_mlc();
                 return false;
               }
               p_eglBindAPI(V_EGL_OPENGL_ES_API);
 
               void* cfg = nullptr;
               int ncfg = 0;
-              const int pb_attr[] = {
+              const int pb_attr565[] = {
                 V_EGL_SURFACE_TYPE, int(V_EGL_PBUFFER_BIT),
                 V_EGL_RENDERABLE_TYPE, int(V_EGL_OPENGL_ES2_BIT),
                 V_EGL_RED_SIZE, 5, V_EGL_GREEN_SIZE, 6, V_EGL_BLUE_SIZE, 5,
                 V_EGL_NONE
               };
-              if (p_eglCreatePbufferSurface && p_eglChooseConfig(dpy, pb_attr, &cfg, 1, &ncfg) && ncfg > 0) {
-                const int s_attr[] = { V_EGL_WIDTH, 320, V_EGL_HEIGHT, 240, V_EGL_NONE };
-                surf = p_eglCreatePbufferSurface(dpy, cfg, s_attr);
+              const int pb_attr_any[] = {
+                V_EGL_SURFACE_TYPE, int(V_EGL_PBUFFER_BIT),
+                V_EGL_RENDERABLE_TYPE, int(V_EGL_OPENGL_ES2_BIT),
+                V_EGL_NONE
+              };
+              if (p_eglCreatePbufferSurface) {
+                const int s_attr[] = { V_EGL_WIDTH, 64, V_EGL_HEIGHT, 64, V_EGL_NONE };
+                if (p_eglChooseConfig(dpy, pb_attr565, &cfg, 1, &ncfg) && ncfg > 0)
+                  surf = p_eglCreatePbufferSurface(dpy, cfg, s_attr);
+                if (!surf && p_eglChooseConfig(dpy, pb_attr_any, &cfg, 1, &ncfg) && ncfg > 0)
+                  surf = p_eglCreatePbufferSurface(dpy, cfg, s_attr);
               }
               if (!surf) {
                 const int w_attr[] = {
@@ -4826,12 +4911,14 @@ jobs:
                 };
                 p_eglChooseConfig(dpy, w_attr, &cfg, 1, &ncfg);
                 surf = p_eglCreateWindowSurface(dpy, cfg, nullptr, nullptr);
+                used_win_surf = (surf != nullptr);
               }
               const int ctx_attr[] = { V_EGL_CONTEXT_CLIENT_VERSION, 2, V_EGL_NONE };
               ctx = p_eglCreateContext(dpy, cfg, nullptr, ctx_attr);
               if (!ctx || !surf || !p_eglMakeCurrent(dpy, surf, surf, ctx)) {
                 std::snprintf(fail_reason, sizeof fail_reason, "eglCtx_fail");
                 if (prev_ctx && prev_dpy) p_eglMakeCurrent(prev_dpy, prev_draw, prev_read, prev_ctx);
+                restore_fb0_mlc();
                 return false;
               }
 
@@ -4842,7 +4929,7 @@ jobs:
               p_glPixelStorei(V_GL_UNPACK_ALIGNMENT, 2);
               p_glPixelStorei(V_GL_PACK_ALIGNMENT, 2);
 
-              // 1. Compile 0-branch VR5 Inline ASM Copy/Bilinear/Nearest + Sharp-Bilinear Shaders
+              // 1. Compile GLSL reference + 0-branch VR5 Inline ASM shaders (both RGBA and BGRA byte unpack variants)
               const char* vs_copy =
                   "attribute vec2 a_pos;\n"
                   "attribute mediump vec2 a_uv;\n"
@@ -4851,7 +4938,12 @@ jobs:
                   "  gl_Position = vec4(a_pos, 0.0, 1.0);\n"
                   "  v_uv = a_uv;\n"
                   "}\n";
-              const char* fs_copy_asm =
+              const char* fs_copy_glsl =
+                  "precision mediump float;\n"
+                  "varying mediump vec2 v_uv;\n"
+                  "uniform sampler2D u_tex;\n"
+                  "void main() { gl_FragColor = texture2D(u_tex, v_uv); }\n";
+              const char* fs_copy_asm_rgba =
                   "#extension vendor_mode:enable\n"
                   "precision lowp float;\n"
                   "varying mediump vec2 v_uv;\n"
@@ -4866,11 +4958,21 @@ jobs:
                   "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(r) : \"r\"(raw >> 24));\n"
                   "  gl_FragColor = vec4(r, g, b, a);\n"
                   "}\n";
-              const char* fs_copy_glsl =
-                  "precision mediump float;\n"
+              const char* fs_copy_asm_bgra =
+                  "#extension vendor_mode:enable\n"
+                  "precision lowp float;\n"
                   "varying mediump vec2 v_uv;\n"
-                  "uniform sampler2D u_tex;\n"
-                  "void main() { gl_FragColor = texture2D(u_tex, v_uv); }\n";
+                  "void main() {\n"
+                  "  int raw;\n"
+                  "  float bias = 1.0;\n"
+                  "  __asm__(\"tex.bias.stall 0, %0, %1, %2, %3\" : \"=r\"(raw) : \"f\"(v_uv.x), \"f\"(v_uv.y), \"f\"(bias));\n"
+                  "  float r, g, b, a;\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(a) : \"r\"(raw));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(r) : \"r\"(raw >> 8));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(g) : \"r\"(raw >> 16));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(b) : \"r\"(raw >> 24));\n"
+                  "  gl_FragColor = vec4(r, g, b, a);\n"
+                  "}\n";
 
               const char* vs_sharp =
                   "attribute vec2 a_pos;\n"
@@ -4880,7 +4982,17 @@ jobs:
                   "  gl_Position = vec4(a_pos, 0.0, 1.0);\n"
                   "  v_tc = a_uv * vec2(256.0, 192.0) - vec2(0.5, 0.5);\n"
                   "}\n";
-              const char* fs_sharp_asm =
+              const char* fs_sharp_glsl =
+                  "precision highp float;\n"
+                  "varying highp vec2 v_tc;\n"
+                  "uniform sampler2D u_tex;\n"
+                  "void main() {\n"
+                  "  vec2 base = floor(v_tc);\n"
+                  "  vec2 f = clamp((v_tc - base - 0.5) * 2.0 + 0.5, 0.0, 1.0);\n"
+                  "  vec2 uv = (base + 0.5 + f) * vec2(1.0 / 256.0, 1.0 / 192.0);\n"
+                  "  gl_FragColor = texture2D(u_tex, uv);\n"
+                  "}\n";
+              const char* fs_sharp_asm_rgba =
                   "#extension vendor_mode:enable\n"
                   "precision highp float;\n"
                   "varying highp vec2 v_tc;\n"
@@ -4898,36 +5010,40 @@ jobs:
                   "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(r) : \"r\"(raw >> 24));\n"
                   "  gl_FragColor = vec4(r, g, b, a);\n"
                   "}\n";
-              const char* fs_sharp_glsl =
+              const char* fs_sharp_asm_bgra =
+                  "#extension vendor_mode:enable\n"
                   "precision highp float;\n"
                   "varying highp vec2 v_tc;\n"
-                  "uniform sampler2D u_tex;\n"
                   "void main() {\n"
                   "  vec2 base = floor(v_tc);\n"
                   "  vec2 f = clamp((v_tc - base - 0.5) * 2.0 + 0.5, 0.0, 1.0);\n"
                   "  vec2 uv = (base + 0.5 + f) * vec2(1.0 / 256.0, 1.0 / 192.0);\n"
-                  "  gl_FragColor = texture2D(u_tex, uv);\n"
+                  "  int raw;\n"
+                  "  float bias = 1.0;\n"
+                  "  __asm__(\"tex.bias.stall 0, %0, %1, %2, %3\" : \"=r\"(raw) : \"f\"(uv.x), \"f\"(uv.y), \"f\"(bias));\n"
+                  "  lowp float r, g, b, a;\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(a) : \"r\"(raw));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(r) : \"r\"(raw >> 8));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(g) : \"r\"(raw >> 16));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(b) : \"r\"(raw >> 24));\n"
+                  "  gl_FragColor = vec4(r, g, b, a);\n"
                   "}\n";
 
-              prog_copy = compile_prog(vs_copy, fs_copy_asm);
-              if (prog_copy) has_asm_copy = true;
-              else prog_copy = compile_prog(vs_copy, fs_copy_glsl);
+              const unsigned p_copy_glsl  = compile_prog(vs_copy, fs_copy_glsl);
+              const unsigned p_copy_rgba  = compile_prog(vs_copy, fs_copy_asm_rgba);
+              const unsigned p_copy_bgra  = compile_prog(vs_copy, fs_copy_asm_bgra);
+              const unsigned p_sharp_glsl = compile_prog(vs_sharp, fs_sharp_glsl);
+              const unsigned p_sharp_rgba = compile_prog(vs_sharp, fs_sharp_asm_rgba);
+              const unsigned p_sharp_bgra = compile_prog(vs_sharp, fs_sharp_asm_bgra);
 
-              prog_sharp = compile_prog(vs_sharp, fs_sharp_asm);
-              if (prog_sharp) has_asm_sharp = true;
-              else prog_sharp = compile_prog(vs_sharp, fs_sharp_glsl);
-              if (!prog_sharp) prog_sharp = prog_copy;
-
-              if (!prog_copy) {
+              if (!p_copy_glsl && !p_copy_rgba) {
                 std::snprintf(fail_reason, sizeof fail_reason, "shader_compile");
                 if (prev_ctx && prev_dpy) p_eglMakeCurrent(prev_dpy, prev_draw, prev_read, prev_ctx);
+                restore_fb0_mlc();
                 return false;
               }
 
-              // 2. Static Quad VBO:
-              //    [0..5]   Fullscreen 320x240 quad (-1..+1, -1..+1) -> UV (0..1, 0..1)
-              //    [6..11]  Stacked Top 160x120 quad (-0.5..+0.5, -1.0..0.0) -> UV (0..1, 0..1)
-              //    [12..17] Stacked Btm 160x120 quad (-0.5..+0.5,  0.0..+1.0) -> UV (0..1, 0..1)
+              // 2. Static Quad VBO
               struct QuadVtx { float x, y, u, v; };
               static const QuadVtx qv[18] = {
                 {-1.0f, -1.0f, 0.0f, 0.0f}, { 1.0f, -1.0f, 1.0f, 0.0f}, {-1.0f,  1.0f, 0.0f, 1.0f},
@@ -4947,7 +5063,7 @@ jobs:
               p_glVertexAttribPointer(0, 2, V_GL_FLOAT, 0, sizeof(QuadVtx), reinterpret_cast<const void*>(0));
               p_glVertexAttribPointer(1, 2, V_GL_FLOAT, 0, sizeof(QuadVtx), reinterpret_cast<const void*>(8));
 
-              // 3. Allocate Double-Buffered 320x256 Output FBOs (exact 5x4 64x64 macro-tiles; viewport 320x240)
+              // 3. Allocate Double-Buffered 320x256 Output FBOs (5x4 64x64 macro-tiles; viewport 320x240)
               for (int s = 0; s < 2; ++s) {
                 p_glGenTextures(1, &out_tex[s]);
                 p_glBindTexture(V_GL_TEXTURE_2D, out_tex[s]);
@@ -4963,6 +5079,7 @@ jobs:
                 if (p_glCheckFramebufferStatus(V_GL_FRAMEBUFFER) != V_GL_FRAMEBUFFER_COMPLETE) {
                   std::snprintf(fail_reason, sizeof fail_reason, "out_fbo_incomp");
                   if (prev_ctx && prev_dpy) p_eglMakeCurrent(prev_dpy, prev_draw, prev_read, prev_ctx);
+                  restore_fb0_mlc();
                   return false;
                 }
                 p_glViewport(0, 0, 320, 240);
@@ -4972,7 +5089,7 @@ jobs:
                 (void)query_bound_fbo_mem(out_virt[s], out_sz[s]);
               }
 
-              // 4. Self-Calibrate Output FBO Memory Layout (64x64 Morton tpr=5/8 vs Linear vs glReadPixels)
+              // 4. Self-Calibrate Output FBO Memory Layout (64x64 Morton tpr=5..8 vs Linear vs glReadPixels)
               if (out_virt[0] && out_virt[1] && out_sz[0] >= 320u * 240u * 2u) {
                 p_glBindFramebuffer(V_GL_FRAMEBUFFER, out_fbo[0]);
                 p_glViewport(0, 0, 320, 240);
@@ -4980,10 +5097,10 @@ jobs:
                 p_glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
                 p_glClear(V_GL_COLOR_BUFFER_BIT);
                 p_glEnable(V_GL_SCISSOR_TEST);
-                p_glScissor(4,  0,   1, 1); p_glClearColor(1.0f, 0.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT); // 0xF800
-                p_glScissor(64, 0,   1, 1); p_glClearColor(0.0f, 1.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT); // 0x07E0
-                p_glScissor(0,  64,  1, 1); p_glClearColor(0.0f, 0.0f, 1.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT); // 0x001F
-                p_glScissor(0,  239, 1, 1); p_glClearColor(1.0f, 1.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT); // 0xFFE0
+                p_glScissor(4,  0,   1, 1); p_glClearColor(1.0f, 0.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
+                p_glScissor(64, 0,   1, 1); p_glClearColor(0.0f, 1.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
+                p_glScissor(0,  64,  1, 1); p_glClearColor(0.0f, 0.0f, 1.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
+                p_glScissor(0,  239, 1, 1); p_glClearColor(1.0f, 1.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
                 p_glDisable(V_GL_SCISSOR_TEST);
                 p_glFinish();
 
@@ -5037,31 +5154,44 @@ jobs:
               p_glBindFramebuffer(V_GL_FRAMEBUFFER, out_fbo[0]);
               p_glDeleteFramebuffers(1, &probe_fbo);
 
-              // 6. Hardware Round-Trip Self-Test for Direct Zero-glTexSubImage2D Morton Upload
+              // 6. Red+Green Split Round-Trip Self-Test:
+              //    Validates BOTH zero-WriteBits Morton upload AND exact RGB channel order for 0-branch ASM!
+              std::vector<uint32_t> rg_src(256 * 192);
+              for (unsigned y = 0; y < 192u; ++y) {
+                for (unsigned x = 0; x < 256u; ++x) {
+                  rg_src[y * 256u + x] = (x < 128u) ? 0x00FF0000u : 0x0000FF00u; // Left=RED(0xF800), Right=GREEN(0x07E0)
+                }
+              }
+              uint16_t pl = 0u, pr = 0u;
               if (all_tex_mem) {
-                std::vector<uint32_t> green_src(256 * 192, 0x0000FF00u);
-                vr5_swizzle_256x192_xrgb_to_morton565(src_virt[0][0], green_src.data());
-                p_glBindFramebuffer(V_GL_FRAMEBUFFER, out_fbo[0]);
-                p_glViewport(0, 0, 320, 240);
-                p_glUseProgram(prog_copy);
+                vr5_swizzle_256x192_xrgb_to_morton565(src_virt[0][0], rg_src.data());
+                if (test_prog_rg(p_copy_glsl ? p_copy_glsl : p_copy_rgba, pl, pr)) {
+                  direct_tex_ok = true;
+                }
+              }
+              if (!direct_tex_ok) {
+                vr5_convert_256x192_xrgb_to_lin565(stage565, rg_src.data());
                 p_glActiveTexture(V_GL_TEXTURE0);
                 p_glBindTexture(V_GL_TEXTURE_2D, src_tex[0][0]);
-                p_glBindBuffer(V_GL_ARRAY_BUFFER, vbo_quads);
-                p_glDrawArrays(V_GL_TRIANGLES, 0, 6);
-                p_glFinish();
-
-                uint16_t chk_px = 0u;
-                if (out_layout == Vr5OutLayout::Morton64_565) {
-                  chk_px = static_cast<const volatile uint16_t*>(out_virt[0])[vr5_morton_px_index(160u, 120u, out_tiles_per_row)];
-                } else if (out_layout == Vr5OutLayout::Linear565) {
-                  chk_px = static_cast<const volatile uint16_t*>(out_virt[0])[120u * 320u + 160u];
-                } else {
-                  p_glReadPixels(160, 120, 1, 1, V_GL_RGB, V_GL_UNSIGNED_SHORT_5_6_5, &chk_px);
-                }
-                direct_tex_ok = (chk_px == 0x07E0u);
+                p_glTexSubImage2D(V_GL_TEXTURE_2D, 0, 0, 0, 256, 192, V_GL_RGB, V_GL_UNSIGNED_SHORT_5_6_5, stage565);
               }
 
-              // Clear both output FBOs to clean black
+              if (test_prog_rg(p_copy_rgba, pl, pr))      { prog_copy = p_copy_rgba; has_asm_copy = true; }
+              else if (test_prog_rg(p_copy_bgra, pl, pr)) { prog_copy = p_copy_bgra; has_asm_copy = true; }
+              else                                        { prog_copy = p_copy_glsl; has_asm_copy = false; }
+
+              if (test_prog_rg(p_sharp_rgba, pl, pr))      { prog_sharp = p_sharp_rgba; has_asm_sharp = true; }
+              else if (test_prog_rg(p_sharp_bgra, pl, pr)) { prog_sharp = p_sharp_bgra; has_asm_sharp = true; }
+              else if (p_sharp_glsl)                       { prog_sharp = p_sharp_glsl; has_asm_sharp = false; }
+              else                                         { prog_sharp = prog_copy;    has_asm_sharp = has_asm_copy; }
+
+              if (!prog_copy) {
+                std::snprintf(fail_reason, sizeof fail_reason, "rg_verify_fail");
+                if (prev_ctx && prev_dpy) p_eglMakeCurrent(prev_dpy, prev_draw, prev_read, prev_ctx);
+                restore_fb0_mlc();
+                return false;
+              }
+
               for (int s = 0; s < 2; ++s) {
                 p_glBindFramebuffer(V_GL_FRAMEBUFFER, out_fbo[s]);
                 p_glViewport(0, 0, 320, 240);
@@ -5077,6 +5207,7 @@ jobs:
               std::snprintf(fail_reason, sizeof fail_reason, "ok");
               ready = true;
               if (prev_ctx && prev_dpy) p_eglMakeCurrent(prev_dpy, prev_draw, prev_read, prev_ctx);
+              restore_fb0_mlc();
               return true;
             }
 
@@ -5107,7 +5238,6 @@ jobs:
 
             void readback_slot(unsigned slot, uint16_t* dst, bool stacked) {
               if (out_layout == Vr5OutLayout::Morton64_565) {
-                // In Stacked view, dual 160x120 screens live at x=80..239 (macro-tiles tx=1..3); skip tx=0 & tx=4 (-40% bytes)!
                 vr5_unswizzle_320x240_morton565_cols(dst, out_virt[slot], out_tiles_per_row, stacked ? 1u : 0u, stacked ? 4u : 5u);
               } else if (out_layout == Vr5OutLayout::Linear565) {
                 vr5_vfp_burst_memcpy(dst, out_virt[slot], 320u * 240u * 2u);
@@ -5177,7 +5307,6 @@ jobs:
               const unsigned s_prev = s_cur ^ 1u;
 
               if (sync_mode || !slot_inflight[s_prev]) {
-                // Synchronous path (or 1st seed frame after init / SELECT view toggle): zero 1-frame lag on transitions
                 kick_slot(s_cur, mode, stacked, fb_primary, fb_secondary, up_us, kk_us);
                 const uint64_t tw0 = now_us();
                 p_glFinish();
@@ -5192,18 +5321,12 @@ jobs:
                 readback_slot(s_cur, dst, stacked);
                 rb_us += (now_us() - tr0);
 
-                // If async mode, also kick s_cur into the pipeline only on next frame? No: keep s_cur in flight for next frame?
-                // Better: on seed frame, re-mark s_cur ready? No, if we re-kick or seed s_prev:
-                // Leaving s_cur consumed means next frame would also seed unless we mark s_cur ready-to-harvest!
-                // Instead, on seed frame in async mode: keep slot_inflight[s_cur] = true & slot_ready[s_cur] = true and advance cur_slot!
                 if (!sync_mode) {
                   slot_inflight[s_cur] = true;
                   slot_ready[s_cur]    = true;
                   cur_slot = s_prev;
                 }
               } else {
-                // Steady-state 1-Frame Async Overlap:
-                // 1) Harvest s_prev FIRST (kicked 16..33 ms ago before SPU + nds->run_frame(), so VR5 is already idle!)
                 if (!slot_ready[s_prev]) {
                   const uint64_t tw0 = now_us();
                   p_glFinish();
@@ -5216,10 +5339,8 @@ jobs:
                 readback_slot(s_prev, dst, slot_stacked[s_prev]);
                 rb_us += (now_us() - tr0);
 
-                // 2) Swizzle & kick s_cur via glFlush() so VR5 renders in parallel with video_cb + SPU + next nds->run_frame()!
                 kick_slot(s_cur, mode, stacked, fb_primary, fb_secondary, up_us, kk_us);
 
-                // Optional 1-Hz silicon telemetry sample (1 frame per second, excluded from pace_debt_us & wt_us)
                 if (do_1hz_gpu_probe) {
                   const uint64_t tg0 = now_us();
                   p_glFinish();
@@ -5263,6 +5384,17 @@ jobs:
               if (out_layout == Vr5OutLayout::Linear565)    return "linear_150K";
               return "glReadPixels";
             }
+          };
+
+          // Fast O(1)-coarse + full-verify black framebuffer detector for Pure-2D Auto-Peek
+          static inline bool is_ds_fb_all_black(const uint32_t* fb) {
+            for (unsigned i = 384u; i < 256u * 192u; i += 768u) {
+              if ((fb[i] & 0x00F8F8F8u) != 0u) return false;
+            }
+            for (unsigned i = 0u; i < 256u * 192u; ++i) {
+              if ((fb[i] & 0x00F8F8F8u) != 0u) return false;
+            }
+            return true;
           };
 
           static Vr5StepAEngine g_vr5_step_a;
@@ -5372,6 +5504,7 @@ jobs:
           void declare_options() {
             const retro_variable vars[] = {
               {"dsperate_leap_vr5_step_a", "LeapsterGS VR5 GPU Step-A Upscale & Filter; sharp_async|linear_async|nearest_async|sharp_sync|cpu_v45"},
+              {"dsperate_leap_auto_peek_top", "LeapsterGS 2D Auto-Show Top When Bottom Black; enabled|disabled"},
               {"dsperate_leap_auto_gov", "LeapsterGS Unified 2D/3D Auto-Governor; enabled|disabled"},
               {"dsperate_leap_aud_sync", "LeapsterGS Audio Resampler (44.1kHz locked); 44.1kHz constant|44.1kHz raw"},
               {"dsperate_leap_skip_hb_irq", "LeapsterGS Stride HBlank IRQs on Skipped Frames; enabled|disabled"},
@@ -5500,6 +5633,7 @@ jobs:
             // V36 Item 1: Strictly disabled (0u) unless manually set to enabled; DSperate already routes POWCNT1 bit 15 internally!
             swap_screens_mode = (opt("dsperate_leap_manual_swap") == "enabled") ? 2u : 0u;
 
+            auto_peek_top_on = (opt("dsperate_leap_auto_peek_top") != "disabled");
             const std::string vr5_opt = opt("dsperate_leap_vr5_step_a");
             Vr5Mode new_vr5_mode = (vr5_opt == "cpu_v45")       ? Vr5Mode::CpuV45
                                  : (vr5_opt == "linear_async")  ? Vr5Mode::LinearAsync
@@ -5508,7 +5642,7 @@ jobs:
                                                                 : Vr5Mode::SharpAsync;
             if (new_vr5_mode != cfg_vr5_mode) {
               cfg_vr5_mode = new_vr5_mode;
-              g_vr5_step_a.invalidate_pipeline();
+              peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
               std::memset(fb_out, 0, sizeof fb_out);
             }
 
@@ -5517,7 +5651,7 @@ jobs:
             if (new_lay != cfg_layout || initial) {
               cfg_layout = new_lay;
               view_top_toggle = (cfg_layout == LayoutMode::Top);
-              g_vr5_step_a.invalidate_pipeline();
+              peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
               std::memset(fb_out, 0, sizeof fb_out);
             }
             telemetry_on = (opt("dsperate_leap_telemetry") != "disabled");
@@ -5574,7 +5708,7 @@ jobs:
             if (!telemetry_on || tfp) return;
             tfp = std::fopen("/tmp/dsperate_telemetry.log", "w");
             if (tfp) {
-              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 46 (VR5 GPU Step-A Sharp-Bilinear Async Upscale + V45 Fixes + GPU/CPU Telemetry) ===\n", tfp);
+              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 47 (Zero-Config VR5 GPU Step-A + MLC fb0 Guard + 12-Frame Fast-Boot + 2D Top Auto-Peek) ===\n", tfp);
               std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:up:kk:rb|g:w) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n", tfp);
               std::fflush(tfp);
             }
@@ -5628,7 +5762,7 @@ jobs:
           RETRO_API void retro_get_system_info(retro_system_info* info) {
             std::memset(info, 0, sizeof *info);
             info->library_name = "DSperate";
-            info->library_version = "v4.2.0-leapstergs-unified-v46-vr5a";
+            info->library_version = "v4.2.0-leapstergs-unified-v47-vr5a";
             info->valid_extensions = "nds|zip";
             info->need_fullpath = true;
             info->block_extract = true;
@@ -5719,7 +5853,7 @@ jobs:
             g_leap_gov_in_3d = false;
             rs_pos = 0; rs_prev_l = rs_prev_r = 0;
             aud_occ_pct = 65u; aud_cb_seen = false;
-            g_vr5_step_a.invalidate_pipeline();
+            peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
             leap_3d_reset_state();
             leap_sched_reset_diag(); leap_smc_bump_gen();
             g_leap_in_dma_start = false; g_leap_pending_inline_dma = nullptr;
@@ -5739,7 +5873,7 @@ jobs:
             if (cfg_vr5_mode != Vr5Mode::CpuV45) {
               (void)g_vr5_step_a.ensure_init();
             }
-            g_vr5_step_a.invalidate_pipeline();
+            peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
 
             t_win_us = now_us();
             t_emu_us = t_core_us = t_blt_us = t_vcb_us = t_cap9_acc = 0;
@@ -5751,12 +5885,13 @@ jobs:
               if (tfp) {
                 const bool fm_live = nds->bus.view(ds::Cpu::ARM9) != nullptr;
                 const unsigned y3d_p = (g_leap_3d_y_mode == 0u) ? 192u : (g_leap_3d_y_mode == 1u) ? 144u : (g_leap_3d_y_mode == 2u) ? 128u : 96u;
-                char vr5_stat[160];
+                char vr5_stat[224];
                 if (cfg_vr5_mode == Vr5Mode::CpuV45) {
                   std::snprintf(vr5_stat, sizeof vr5_stat, "CPU_OPT(opt=cpu_v45)");
                 } else if (g_vr5_step_a.ready) {
-                  std::snprintf(vr5_stat, sizeof vr5_stat, "ON(opt=%s,tex=%s,fbo=%s,tpr=%u,asm=%d/%d)",
+                  std::snprintf(vr5_stat, sizeof vr5_stat, "ON(opt=%s,surf=%s,tex=%s,fbo=%s,tpr=%u,asm=%d/%d)",
                                 Vr5StepAEngine::mode_opt_name(cfg_vr5_mode),
+                                g_vr5_step_a.used_win_surf ? "win+fb0fix" : "pbuf",
                                 g_vr5_step_a.direct_tex_ok ? "direct96K" : "subimg96K",
                                 g_vr5_step_a.out_layout_name(),
                                 g_vr5_step_a.out_tiles_per_row,
@@ -5788,7 +5923,7 @@ jobs:
           #if DSPERATE_JIT
             if (jit_on) ds::jit::detach(*nds);
           #endif
-            g_vr5_step_a.invalidate_pipeline();
+            peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
             nds.reset(); state_size = 0;
             std::vector<ds::u8>().swap(state_w.data());
             ::malloc_trim(0);
@@ -5813,7 +5948,7 @@ jobs:
             gov_u9_boost = last_xit_per_f = last_cart_dma_per_f = 0u;
             g_leap_gov_in_3d = false;
             if (auto_gov_on) apply_arm9_timing_mode(Arm9Timing::SuperTurbo, false);
-            g_vr5_step_a.invalidate_pipeline();
+            peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
             leap_3d_reset_state();
             leap_sched_reset_diag(); leap_smc_bump_gen();
             clear_diag_counters();
@@ -5874,7 +6009,7 @@ jobs:
               g_leap_probe9 = 256;
             }
 
-            const bool post_boot = (nds && !nds->dsi && nds->frame_count > 180u);
+            const bool post_boot = (nds && !nds->dsi && nds->frame_count > 12u);
             const unsigned eff_mul32 = post_boot ? target_clk9_mul32 : 32u;
             g_leap_clk9_mul      = eff_mul32;
             g_leap_clk9_recip    = recip_for_mul32(eff_mul32);
@@ -5898,7 +6033,7 @@ jobs:
                   if (cfg_layout != LayoutMode::Stacked && cfg_layout != LayoutMode::BottomLocked) {
                     view_top_toggle = !view_top_toggle;
                     toggled_view_now = true;
-                    g_vr5_step_a.invalidate_pipeline();
+                    peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
                   }
                   sel_hold_frames = 0u;
                 }
@@ -5920,7 +6055,7 @@ jobs:
             bool want_skip = false;
             bool suppress_d3d_present = false;
             uint32_t max_skips = 0u;
-            if (tot_frames > 20u) {
+            if (tot_frames > 6u) {
               if (eff_fs_mode == SkipMode::Fixed1 || eff_fs_mode == SkipMode::Fixed2 ||
                   eff_fs_mode == SkipMode::Deadline1 || eff_fs_mode == SkipMode::Deadline2 ||
                   eff_fs_mode == SkipMode::Deadline3 || eff_fs_mode == SkipMode::Deadline4 ||
@@ -5980,7 +6115,11 @@ jobs:
             const int btm_fb_idx   = eff_swap_screens ? 0 : 1;
             const int shown_fb_idx = view_top_toggle ? top_fb_idx : btm_fb_idx;
 
-            if (cfg_layout == LayoutMode::Stacked || !g_leap_cull_hidden_3d) {
+            const bool can_auto_peek = auto_peek_top_on && !dual_3d_active &&
+                                       (cfg_layout == LayoutMode::Bottom) && !view_top_toggle &&
+                                       (nds->frame_count > 12u);
+            if (!can_auto_peek) peek_top_state = 0u;
+            if (cfg_layout == LayoutMode::Stacked || !g_leap_cull_hidden_3d || (can_auto_peek && peek_top_state >= 1u)) {
               nds->gpu.set_screen_visible(0, true); nds->gpu.set_screen_visible(1, true);
             } else {
               nds->gpu.set_screen_visible(shown_fb_idx, true);
@@ -6019,7 +6158,7 @@ jobs:
                   in.x = static_cast<ds::u8>(std::clamp(((hw_raw_x - 80) * 256) / 160, 0, 255));
                   in.y = static_cast<ds::u8>(std::clamp(((hw_raw_y - 120) * 192) / 120, 0, 191));
                 }
-              } else if (!view_top_toggle) {
+              } else if (!view_top_toggle && peek_top_state < 3u) {
                 in.down = true;
                 in.x = static_cast<ds::u8>(std::clamp((hw_raw_x * 256) / 320, 0, 255));
                 in.y = static_cast<ds::u8>(std::clamp((hw_raw_y * 192) / 240, 0, 191));
@@ -6036,7 +6175,7 @@ jobs:
                     in.y = static_cast<ds::u8>(std::clamp((py * 192) / 0x8000, 0, 191));
                   }
                 }
-              } else if (!view_top_toggle) {
+              } else if (!view_top_toggle && peek_top_state < 3u) {
                 in.down = true;
                 in.x = static_cast<ds::u8>(std::clamp(((px + 0x7fff) * int(DS_W)) / 0xffff, 0, 255));
                 in.y = static_cast<ds::u8>(std::clamp(((py + 0x7fff) * int(DS_H)) / 0xffff, 0, 191));
@@ -6191,8 +6330,24 @@ jobs:
               ++t_vreal;
               uint16_t* dst = fb_out[fb_idx];
               fb_idx ^= 1u;
+              if (can_auto_peek) {
+                const bool btm_black = is_ds_fb_all_black(nds->gpu.framebuffer(btm_fb_idx));
+                if (!btm_black) {
+                  if (peek_top_state >= 3u) g_vr5_step_a.invalidate_pipeline();
+                  peek_top_state = 0u;
+                } else if (peek_top_state == 0u) {
+                  peek_top_state = 1u;
+                } else {
+                  const bool top_black = is_ds_fb_all_black(nds->gpu.framebuffer(top_fb_idx));
+                  const unsigned next_st = top_black ? 2u : 3u;
+                  if (next_st != peek_top_state && (next_st == 3u || peek_top_state == 3u))
+                    g_vr5_step_a.invalidate_pipeline();
+                  peek_top_state = next_st;
+                }
+              }
               const bool is_stacked = (cfg_layout == LayoutMode::Stacked);
-              const uint32_t* fb_pri = nds->gpu.framebuffer(is_stacked ? top_fb_idx : shown_fb_idx);
+              const int eff_single_fb = (can_auto_peek && peek_top_state == 3u) ? top_fb_idx : shown_fb_idx;
+              const uint32_t* fb_pri = nds->gpu.framebuffer(is_stacked ? top_fb_idx : eff_single_fb);
               const uint32_t* fb_sec = is_stacked ? nds->gpu.framebuffer(btm_fb_idx) : nullptr;
               const bool do_1hz_probe = telemetry_on && !t_vr5_probed_sec;
               uint64_t vr5_arm_us = 0;
@@ -6313,7 +6468,7 @@ jobs:
 
                 if (t_tch_f > 0u) std::snprintf(tbuf, sizeof tbuf, "%d,%d(%u)", t_last_tx, t_last_ty, t_tch_f);
                 else std::snprintf(tbuf, sizeof tbuf, "m%d:-", touch_mode);
-                const char* vname = (cfg_layout == LayoutMode::Stacked) ? "STACK" : (view_top_toggle ? "TOP" : "BTM");
+                const char* vname = (cfg_layout == LayoutMode::Stacked) ? "STACK" : (view_top_toggle ? "TOP" : ((peek_top_state == 3u) ? "PEEK" : "BTM"));
                 std::fprintf(tfp,
                              "%3u | %4u | %6u | %3u | %-5s | %-11s | %4u | %-20s | %-5s | %-7s | %-19s | %-7s | %-14s | %-18s | %-7s | %-19s | %-13s | %-12s | %6u | %s\n",
                              t_sec, unsigned((t_end - t_win_us) / 1000ULL), unsigned(t_emu_us / 1000ULL),
@@ -6394,8 +6549,7 @@ jobs:
             return 0;
           }
 
-          } // extern "C"
-          LR_EOF
+          } // extern "C"    LR_EOF
 
       - name: Cross-Compile Stripped dsperate_libretro.so & Run Binary Audit
         run: |
@@ -6497,22 +6651,51 @@ jobs:
           set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
           TC_EOF
 
-          rm -rf /work/build_step46
-          cmake -S /work/dsperate_src -B /work/build_step46 -G Ninja \
+          rm -rf /work/build_step47
+          cmake -S /work/dsperate_src -B /work/build_step47 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
             -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
             -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step46.log
+            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step47.log
 
-          ninja -C /work/build_step46 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step46.log
+          ninja -C /work/build_step47 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step47.log
 
           arm-linux-gnueabi-gcc-8 -std=gnu11 \
             -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
             -pthread -fPIC -fvisibility=hidden -O2 -fno-lto -fno-builtin \
             -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector \
             -c /tmp/leap_glibc217_shim.c -o /tmp/leap_glibc217_shim.o
+
+          # Build tiny root ELF loader libvr5_boot.so with DT_RPATH=/opt/vr5_gl/glibc_bridge
+          # so glibc resolves circular libEGL.so <-> libvr5.so (g_IOControlCallSend) + libdl.so.0
+          # inside RetroArch with ZERO LD_LIBRARY_PATH or LD_PRELOAD!
+          mkdir -p /tmp/vr5_stubs
+          echo "" > /tmp/vr5_empty.c
+          for sn in libgcc_s.so.1 libm.so.6 libpthread.so.0 libdl.so.0 libEGL.so libvr5.so libGLESv2.so; do
+            arm-linux-gnueabi-gcc-8 -marm -shared -nostdlib -Wl,-soname,$sn \
+              /tmp/vr5_empty.c -o /tmp/vr5_stubs/$sn
+          done
+          arm-linux-gnueabi-gcc-8 \
+            -mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
+            -shared -nostdlib -Wl,--no-as-needed \
+            -Wl,--disable-new-dtags,-rpath,/opt/vr5_gl/glibc_bridge:/lib:/usr/lib \
+            /tmp/vr5_empty.c \
+            -L/tmp/vr5_stubs \
+            -l:libgcc_s.so.1 -l:libm.so.6 -l:libpthread.so.0 \
+            -l:libdl.so.0 -l:libEGL.so -l:libvr5.so -l:libGLESv2.so \
+            -o /tmp/libvr5_boot.so
+          arm-linux-gnueabi-strip --strip-unneeded /tmp/libvr5_boot.so
+          python3 - << 'BLOB_PY'
+          data = open("/tmp/libvr5_boot.so", "rb").read()
+          assert len(data) > 200, "libvr5_boot.so unexpectedly small"
+          hex_s = ",".join(f"0x{b:02x}" for b in data)
+          open("/tmp/vr5_boot_blob.h", "w").write(
+              f"alignas(4) static const unsigned char kVr5BootSo[{len(data)}] = {{{hex_s}}};\n"
+          )
+          print(f"[VR5Boot] Embedded libvr5_boot.so ({len(data)} bytes) -> /tmp/vr5_boot_blob.h")
+          BLOB_PY
 
           arm-linux-gnueabi-g++-8 \
             -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
@@ -6521,7 +6704,7 @@ jobs:
             -fno-stack-protector -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections \
             -O3 -DNDEBUG -std=c++17 -flto -fno-fat-lto-objects \
             -DDSPERATE_JIT=1 -DDSPERATE_JIT_A32=1 \
-            -I/work/dsperate_lr_src/include -I/work/dsperate_src/src \
+            -I/tmp -I/work/dsperate_lr_src/include -I/work/dsperate_src/src \
             -c /work/dsperate_lr_src/src/libretro.cpp -o /tmp/libretro_leapstergs.o
 
           VER_SCRIPT=""
@@ -6535,16 +6718,18 @@ jobs:
             -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
             -o /work/dsperate_libretro.so \
             /tmp/libretro_leapstergs.o \
-            /work/build_step46/src/core/libdsperate_core.a \
+            /work/build_step47/src/core/libdsperate_core.a \
             /tmp/leap_glibc217_shim.o \
             $VER_SCRIPT -Wl,--disable-new-dtags,-rpath,/opt/vr5_gl/glibc_bridge -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step46.log
+            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step47.log
 
           {
             echo ""
             echo "=== FINAL BINARY AUDIT (PRE-STRIP) ==="
             arm-linux-gnueabi-readelf -A /work/dsperate_libretro.so
-            echo "--- DT_NEEDED shared libraries: ---"
+            echo "--- Embedded libvr5_boot.so dynamic tags: ---"
+            arm-linux-gnueabi-readelf -d /tmp/libvr5_boot.so | grep -E "NEEDED|RPATH|RUNPATH" || true
+            echo "--- DT_NEEDED shared libraries (dsperate_libretro.so): ---"
             arm-linux-gnueabi-readelf -d /work/dsperate_libretro.so | grep -E "NEEDED|RPATH|RUNPATH" || true
             echo "--- ELF Section & BSS Footprint: ---"
             arm-linux-gnueabi-size -A /work/dsperate_libretro.so
@@ -6581,16 +6766,16 @@ jobs:
             arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
             echo "--- Stripped Binary Size: ---"
             ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-          } >> /work/dsperate_step46_audit.txt
+          } >> /work/dsperate_step47_audit.txt
           DOCKER_EOF
 
-      - name: Upload LeapsterGS DSperate Unified Step 46 (VR5 Step A) Core + Info + Audit Report
+      - name: Upload LeapsterGS DSperate Unified Step 47 (VR5 Step A v2) Core + Info + Audit Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dsperate_libretro_leapstergs_unified_step46_vr5_step_a
+          name: dsperate_libretro_leapstergs_unified_step47_vr5_step_a
           path: |
             dsperate_libretro.so
             dsperate_libretro.info
-            dsperate_step46_audit.txt
-            build_dsperate_step46.log
+            dsperate_step47_audit.txt
+            build_dsperate_step47.log
