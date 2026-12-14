@@ -1,14 +1,16 @@
-name: LeapsterGS VR5 Phase-2 Deep-Dive (v2 - Async Overlap + Fast FBO Readback + Inline Shader + Kernel GPU OC Audit)
+name: VR5 Phase-2 Deep-Dive v3 (Async Overlap + Fast FBO Readback + Inline Shader + Kernel GPU OC Audit)
 
 on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
-    paths:
-      - '.github/workflows/VR5_DeepDive_Probe_LeapsterGS.yml'
+
+concurrency:
+  group: vr5-phase2-deep-dive-v3-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  vr5_deep_dive:
+  vr5_deep_dive_v3:
     runs-on: ubuntu-24.04
     steps:
       - name: Audit LF2000 RT-OC & Base Kernel PLL / GRP3D (VR5) Clock Registers
@@ -275,7 +277,6 @@ jobs:
               void *ctx = p_eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, ctx_attr);
               p_eglMakeCurrent(dpy, surf, surf, ctx);
 
-              /* Helper to compile a VS+FS pair */
               const char *vs_std =
                   "attribute vec4 a_pos;\n"
                   "attribute vec4 a_col;\n"
@@ -365,7 +366,6 @@ jobs:
                   if (ok) progs[i] = pr;
               }
 
-              /* Set up 256x192 FBOs (RGBA8888 and RGB565) + 128x128 RGB565 & RGBA8888 textures */
               u32 fbo32 = 0, tex32 = 0, fbo16 = 0, tex16 = 0, rbo_d = 0, src_tex32 = 0, src_tex16 = 0;
               p_glGenRenderbuffers(1, &rbo_d);
               p_glBindRenderbuffer(GL_RENDERBUFFER, rbo_d);
@@ -410,7 +410,6 @@ jobs:
               p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
               p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 128, 128, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, px16);
 
-              /* VBO 1: 40-byte Float VBO (1,500 tris) | VBO 2: 16-byte Compact s16/u8 VBO (1,500 tris) */
               const int N_TRIS = 1500, N_VERTS = 4500;
               float *vbo_f32 = (float*)malloc(N_VERTS * 10 * sizeof(float));
               struct CompactVtx { s16 x, y, z, w; u8 r, g, b, a; s16 u, v; };
@@ -467,7 +466,6 @@ jobs:
               p_glDrawArrays(GL_TRIANGLES, 0, N_VERTS);
               p_glFinish();
 
-              /* Calibrate ~10.0 ms of pure ARM CPU work */
               u32 cal_iters = 2000000u;
               double cw0 = wall_ms();
               burn_arm_cpu_iters(cal_iters);
@@ -487,13 +485,12 @@ jobs:
               double sync_wall_ms = (wall_ms() - w0) / 40.0;
               double sync_cpu_ms  = (thread_cpu_ms() - c0) / 40.0;
 
-              /* Now overlap VR5 GPU rendering (1,500 tris) IN PARALLEL with 10 ms of ARM CPU work! */
               double aw0 = wall_ms(), ac0 = thread_cpu_ms();
               for (int f = 0; f < 40; f++) {
                   p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
                   p_glDrawArrays(GL_TRIANGLES, 0, N_VERTS);
-                  p_glFlush(); /* Kick VR5 hardware DMA asynchronously! */
-                  burn_arm_cpu_iters(iters_10ms); /* Run ARM9 emulation IN PARALLEL on CPU! */
+                  p_glFlush();
+                  burn_arm_cpu_iters(iters_10ms);
                   p_glFinish();
               }
               double async_wall_ms = (wall_ms() - aw0) / 40.0;
@@ -533,7 +530,6 @@ jobs:
                          fs_names[i], (wall_ms() - t0) / 50.0, (thread_cpu_ms() - tc0) / 50.0);
               }
 
-              /* Test RGB565 source texture (16-bit texels = half texture bus bandwidth) + 16-byte compact VBO */
               u32 fast_prog = progs[2] ? progs[2] : progs[1];
               p_glUseProgram(fast_prog);
               p_glBindTexture(GL_TEXTURE_2D, src_tex16);
@@ -585,7 +581,6 @@ jobs:
                       printf("  [%s] EGL::Memory: size=%u B, virt=%p, phys=0x%08x\n",
                              tag, mem_sz, virt_ptr, phys_adr);
 
-                      /* 3a. Baseline glReadPixels (after glFinish, pure readback time) */
                       double r0 = wall_ms();
                       for (int f = 0; f < 60; f++) {
                           if (pass == 0) p_glReadPixels(0, 0, 256, 192, GL_RGBA, GL_UNSIGNED_BYTE, dst_buf);
@@ -610,7 +605,6 @@ jobs:
                           }
                           ms_vfp = (wall_ms() - r2) / 60.0;
 
-                          /* Try mapping phys_adr via /dev/mem WITHOUT O_SYNC! */
                           int fd_mem = open("/dev/mem", O_RDWR);
                           if (fd_mem >= 0 && (phys_adr & 0xFFFu) == 0) {
                               void *fast_map = mmap(0, fbo_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd_mem, (off_t)phys_adr);
@@ -622,7 +616,6 @@ jobs:
                                   }
                                   ms_cached = (wall_ms() - r3) / 60.0;
 
-                                  /* Verify live GPU->CPU coherence across 2 distinct clear colors! */
                                   p_glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
                                   p_glClear(GL_COLOR_BUFFER_BIT);
                                   p_glFinish();
@@ -672,5 +665,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vr5_deep_dive_leapstergs
+          name: vr5_deep_dive_leapstergs_v3
           path: out/*
