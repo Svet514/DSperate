@@ -1,4 +1,4 @@
-name: Build LeapsterGS VR5 Hardware GLES2 & FBO Readback Probe (v2 - GLIBC 2.17 + uClibc Fixed)
+name: Build LeapsterGS VR5 Hardware GLES2 & FBO Readback Probe (v3 - GLIBC 2.17 + uClibc Verified)
 
 on:
   workflow_dispatch:
@@ -24,12 +24,22 @@ jobs:
           mkdir -p /tmp/build_probe /tmp/stub /work/out
 
           # 1. Link-time stub libraries named libc.so & libdl.so (with SONAMEs libc.so.0 & libdl.so.0)
+          #    Includes calloc/puts/putchar/memmove/raise/etc. so GCC -O2 builtins & libgcc.a resolve cleanly.
           cat << 'EOF' > /tmp/build_probe/stub_libc0.c
           void __uClibc_main(void) {}
           void abort(void) {}
           void raise(void) {}
+          void exit(void) {}
+          void _exit(void) {}
           void printf(void) {}
+          void fprintf(void) {}
+          void sprintf(void) {}
+          void snprintf(void) {}
+          void vsnprintf(void) {}
           void puts(void) {}
+          void putchar(void) {}
+          void fputc(void) {}
+          void fputs(void) {}
           void fflush(void) {}
           void fopen(void) {}
           void fgets(void) {}
@@ -37,9 +47,18 @@ jobs:
           void sscanf(void) {}
           void gettimeofday(void) {}
           void malloc(void) {}
+          void calloc(void) {}
+          void realloc(void) {}
           void free(void) {}
           void memset(void) {}
           void memcpy(void) {}
+          void memmove(void) {}
+          void memcmp(void) {}
+          void strlen(void) {}
+          void strcmp(void) {}
+          void strncmp(void) {}
+          void strcpy(void) {}
+          void strncpy(void) {}
           EOF
 
           cat << 'EOF' > /tmp/build_probe/stub_libdl0.c
@@ -54,7 +73,7 @@ jobs:
           arm-linux-gnueabi-gcc-8 -fno-builtin -shared -nostdlib \
             -Wl,-soname,libdl.so.0 -o /tmp/stub/libdl.so /tmp/build_probe/stub_libdl0.c
 
-          # 2. ARM EABI 8-byte-aligned _start for /lib/ld-uClibc.so.0 (with .note.GNU-stack)
+          # 2. ARM EABI 8-byte-aligned _start for /lib/ld-uClibc.so.0
           cat << 'EOF' > /tmp/build_probe/uclibc_start.S
           .syntax unified
           .arm
@@ -76,7 +95,9 @@ jobs:
           .section .note.GNU-stack,"",%progbits
           EOF
 
-          # 3. Self-contained glibc -> uClibc VR5 in-process bridge (SONAME: libdl.so.0, GLIBC 2.17 compatible)
+          # 3. Self-contained glibc -> uClibc VR5 in-process bridge (SONAME: libdl.so.0, GLIBC 2.17 safe)
+          #    Includes GLIBC 2.17 shims (__cxa_thread_atexit_impl, powf/expf/logf) so -static-libstdc++
+          #    in Ubuntu 18.04 never pulls GLIBC_2.18 or GLIBC_2.27 symbol versions!
           cat << 'EOF' > /tmp/build_probe/libdl0_glibc_shim.cpp
           #ifndef _GNU_SOURCE
           #define _GNU_SOURCE
@@ -84,9 +105,15 @@ jobs:
           #include <cstdio>
           #include <cstdlib>
           #include <cstdint>
+          #include <cstddef>
           #include <new>
           #include <typeinfo>
           #include <dlfcn.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <errno.h>
+          #include <pthread.h>
+          #include <sys/types.h>
 
           namespace {
           struct BaseA { virtual ~BaseA() {} };
@@ -96,6 +123,36 @@ jobs:
           }
 
           extern "C" {
+
+          extern double pow(double x, double y);
+          extern double exp(double x);
+          extern double log(double x);
+
+          #define SHIM_HIDDEN __attribute__((visibility("hidden")))
+          SHIM_HIDDEN float powf(float x, float y) { return (float)pow((double)x, (double)y); }
+          SHIM_HIDDEN float expf(float x) { return (float)exp((double)x); }
+          SHIM_HIDDEN float logf(float x) { return (float)log((double)x); }
+          SHIM_HIDDEN float exp2f(float x) { return (float)exp((double)x * 0.69314718055994530942); }
+          SHIM_HIDDEN float log2f(float x) { return (float)(log((double)x) * 1.44269504088896340736); }
+
+          struct vr5_tls_dtor_node { void (*dtor)(void *); void *obj; struct vr5_tls_dtor_node *next; };
+          static pthread_key_t g_vr5_tls_key;
+          static pthread_once_t g_vr5_tls_once = PTHREAD_ONCE_INIT;
+          static void vr5_run_tls_dtors(void *head_ptr) {
+              struct vr5_tls_dtor_node *n = (struct vr5_tls_dtor_node *)head_ptr;
+              while (n) { struct vr5_tls_dtor_node *next = n->next; n->dtor(n->obj); std::free(n); n = next; }
+          }
+          static void vr5_init_tls_key(void) { pthread_key_create(&g_vr5_tls_key, vr5_run_tls_dtors); }
+          SHIM_HIDDEN int __cxa_thread_atexit_impl(void (*dtor)(void *), void *obj, void *dso_symbol) {
+              (void)dso_symbol;
+              pthread_once(&g_vr5_tls_once, vr5_init_tls_key);
+              struct vr5_tls_dtor_node *node = (struct vr5_tls_dtor_node *)std::malloc(sizeof(*node));
+              if (!node) return -1;
+              node->dtor = dtor; node->obj = obj;
+              node->next = (struct vr5_tls_dtor_node *)pthread_getspecific(g_vr5_tls_key);
+              pthread_setspecific(g_vr5_tls_key, node);
+              return 0;
+          }
 
           static uint16_t uclibc_ctype_tbl[384];
           __attribute__((visibility("default"))) const uint16_t *__ctype_b = &uclibc_ctype_tbl[128];
@@ -164,6 +221,7 @@ jobs:
           struct timeval { long tv_sec; long tv_usec; };
 
           extern int   printf(const char *fmt, ...);
+          extern int   fflush(void *stream);
           extern void *fopen(const char *path, const char *mode);
           extern char *fgets(char *s, int size, void *stream);
           extern int   fclose(void *stream);
@@ -256,11 +314,12 @@ jobs:
           }
 
           int main(int argc, char **argv) {
-              const char *egl_path  = (argc > 1) ? argv[1] : "/opt/vr5_gl/usr/lib/libEGL.so.1.4";
-              const char *gles_path = (argc > 2) ? argv[2] : "/opt/vr5_gl/usr/lib/libGLESv2.so.2.0";
+              const char *egl_path  = (argc > 1) ? argv[1] : "libEGL.so";
+              const char *gles_path = (argc > 2) ? argv[2] : "libGLESv2.so";
 
               int mem_before = read_memfree_kb();
               printf("=== LeapsterGS Nexell VR5 Hardware GLES 2.0 & 256x192 FBO Probe ===\n");
+              fflush(0);
 
               (void)dlopen("libgcc_s.so.1", RTLD_NOW | RTLD_GLOBAL);
               if (!dlopen("libm.so.0", RTLD_NOW | RTLD_GLOBAL))
@@ -382,6 +441,7 @@ jobs:
               printf("GL_EXTS     : %s\n", p_glGetString(GL_EXTENSIONS));
               printf("GL_LIMITS   : MaxTex=%d MaxRBO=%d Attribs=%d Varyings=%d TMUs=%d VUnif=%d FUnif=%d\n",
                      max_tex, max_rbo, max_att, max_var, max_tmu, max_vu, max_fu);
+              fflush(0);
 
               const char *vs_src =
                   "attribute vec4 a_pos;\n"
@@ -430,6 +490,7 @@ jobs:
               if (!ok) { p_glGetProgramInfoLog(prog, 512, 0, logbuf); printf("LINK FAIL: %s\n", logbuf); return 1; }
               double t_comp1 = now_ms();
               printf("Shader compile+link: PASS (%.1f ms one-time startup)\n", t_comp1 - t_comp0);
+              fflush(0);
 
               u32 fbo = 0, fbo_tex = 0, rbo_d = 0, src_tex = 0;
               p_glGenFramebuffers(1, &fbo);
@@ -447,6 +508,7 @@ jobs:
               p_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rbo_d);
               u32 fb_st = p_glCheckFramebufferStatus(GL_FRAMEBUFFER);
               printf("256x192 FBO status : 0x%x (%s)\n", fb_st, (fb_st == GL_FRAMEBUFFER_COMPLETE) ? "COMPLETE" : "INCOMPLETE");
+              fflush(0);
 
               u32 *tex_px = (u32*)malloc(128 * 128 * 4);
               for (int i = 0; i < 128 * 128; i++) {
@@ -573,20 +635,21 @@ jobs:
                      g_vtx_cnt ? *g_vtx_cnt : 0, g_pix_cnt ? *g_pix_cnt : 0, g_pix_tick ? *g_pix_tick : 0);
               printf("FBO pixel verification: %d / 49152 active shaded pixels (sample=0x%08x, glErr=0x%x)\n",
                      non_bg, read_rgba[256 * 40 + 40], p_glGetError());
+              fflush(0);
               return 0;
           }
           EOF
 
           CFLAGS="-O2 -marm -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector"
 
-          # Build 1: Pure uClibc binary (links against /tmp/stub/libc.so -> DT_NEEDED: libc.so.0)
-          arm-linux-gnueabi-gcc-8 $CFLAGS -nostartfiles -nodefaultlibs \
+          # Build 1: Pure uClibc binary (-fno-builtin + --start-group prevents GCC builtin/libgcc order misses)
+          arm-linux-gnueabi-gcc-8 $CFLAGS -fno-builtin -nostartfiles -nodefaultlibs \
             -Wl,--no-as-needed \
             -Wl,--dynamic-linker=/lib/ld-uClibc.so.0 \
             -Wl,-rpath,/opt/vr5_gl/lib:/opt/vr5_gl/usr/lib \
             -o /work/out/vr5_probe_uclibc \
             /tmp/build_probe/uclibc_start.S /tmp/build_probe/vr5_probe.c \
-            -L/tmp/stub -lc -ldl -lgcc
+            -L/tmp/stub -Wl,--start-group -lc -ldl -lgcc -Wl,--end-group
 
           arm-linux-gnueabi-readelf -d /work/out/vr5_probe_uclibc | grep -q "\[libc\.so\.0\]"
           if arm-linux-gnueabi-readelf -d /work/out/vr5_probe_uclibc | grep -q "\[libc\.so\.6\]"; then
@@ -595,8 +658,8 @@ jobs:
           fi
 
           # Build 2: Self-contained glibc -> uClibc VR5 bridge (libdl.so.0) + native glibc probe (GLIBC 2.17 safe!)
-          arm-linux-gnueabi-g++-8 $CFLAGS -shared -fPIC \
-            -Wl,--no-as-needed -Wl,--export-dynamic -Wl,-soname,libdl.so.0 \
+          arm-linux-gnueabi-g++-8 $CFLAGS -fno-builtin -shared -fPIC \
+            -Wl,--no-as-needed -Wl,--export-dynamic -Wl,-Bsymbolic-functions -Wl,-soname,libdl.so.0 \
             -Wl,-u,_Znwj -Wl,-u,_Znaj -Wl,-u,_ZdlPv -Wl,-u,_ZdaPv \
             -Wl,-u,__cxa_pure_virtual -Wl,-u,__gxx_personality_v0 \
             -o /work/out/libdl.so.0 /tmp/build_probe/libdl0_glibc_shim.cpp \
