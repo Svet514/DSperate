@@ -1,4 +1,4 @@
-name: LeapsterGS VR5 Phase-2 Deep-Dive (Async Overlap + Fast FBO Readback + Inline Shader + Kernel GPU OC Audit)
+name: LeapsterGS VR5 Phase-2 Deep-Dive (v2 - Async Overlap + Fast FBO Readback + Inline Shader + Kernel GPU OC Audit)
 
 on:
   workflow_dispatch:
@@ -11,35 +11,49 @@ jobs:
   vr5_deep_dive:
     runs-on: ubuntu-24.04
     steps:
-      - name: Audit LF2000 Overclock Kernel PLL & VR5 (GRP3D) Clock Registers
+      - name: Audit LF2000 RT-OC & Base Kernel PLL / GRP3D (VR5) Clock Registers
         run: |
-          rm -rf lf2000_oc_src vr5_kernel_clock_audit.txt out
+          rm -rf lf2000_oc_src lf2000_base_src out
           mkdir -p out
-          git clone --depth 5 https://github.com/DCFUKSURMOM/lf2000_kernel-rt-oc.git lf2000_oc_src || \
-          git clone --depth 5 https://github.com/mac2612/lf2000_kernel.git lf2000_oc_src
+          git clone --depth 5 https://github.com/DCFUKSURMOM/lf2000_kernel-rt-oc.git lf2000_oc_src
+          git clone --depth 10 https://github.com/mac2612/lf2000_kernel.git lf2000_base_src || true
           {
-            echo "=== 1. RECENT COMMITS IN LF2000 RT-OC KERNEL ==="
-            git -C lf2000_oc_src log -5 --stat
+            echo "=== 1. README & DEFCONFIG CLOCK/PLL/VR5/VMEM SETTINGS (RT-OC KERNEL) ==="
+            cat lf2000_oc_src/README.md 2>/dev/null || true
             echo ""
-            echo "=== 2. OVERCLOCK COMMIT DIFF (HOW 550->800 MHZ WAS DONE) ==="
-            OC_SHA=$(git -C lf2000_oc_src log --all --grep="overclock\|800\|clock\|oc\|pll" -i -n 1 --format="%H" || true)
-            if [ -n "$OC_SHA" ]; then
-              git -C lf2000_oc_src show "$OC_SHA"
-            else
-              git -C lf2000_oc_src show HEAD
+            grep -nE "PLL|CLK|FREQ|CPU|OC|OVERCLOCK|VR5|GRP3D|OPENGL|VMEM|CMA|DMA" \
+              lf2000_oc_src/arch/arm/configs/*lf2000* 2>/dev/null || true
+
+            echo ""
+            echo "=== 2. DIFF BETWEEN BASE LF2000 KERNEL & RT-OC KERNEL (arch/arm & drivers) ==="
+            if [ -d lf2000_base_src/arch/arm ]; then
+              diff -ruN lf2000_base_src/arch/arm/mach-lf2000 lf2000_oc_src/arch/arm/mach-lf2000 2>/dev/null | head -n 400 || true
+              diff -ruN lf2000_base_src/arch/arm/plat-lf2000 lf2000_oc_src/arch/arm/plat-lf2000 2>/dev/null | head -n 400 || true
+              diff -ruN lf2000_base_src/arch/arm/mach-nxp3200 lf2000_oc_src/arch/arm/mach-nxp3200 2>/dev/null | head -n 400 || true
+              git -C lf2000_base_src log -10 --oneline || true
             fi
+
             echo ""
-            echo "=== 3. ALL OGL_VR5 / GRP3D / VMEM / PLL / BCLK DEFINITIONS IN KERNEL ==="
-            grep -rnE "ogl_vr5|GRP3D|VR5|PLL[01]|BCLK|CLKPWR|CLKGEN" lf2000_oc_src/arch/arm/ lf2000_oc_src/drivers/ 2>/dev/null | head -n 250 || true
+            echo "=== 3. ALL PLL / BCLK / MCLK / GRP3D / OGL_VR5 DEFINITIONS IN arch/arm & drivers ==="
+            grep -rnE "PLL[01]|BCLK|MCLK|GRP3D|ogl_vr5|VR5|CFG_SYS_PLL|CFG_SYS_CPU|CFG_SYS_MCLK|CFG_SYS_BCLK|CLKGEN" \
+              lf2000_oc_src/arch/arm/ lf2000_oc_src/drivers/ 2>/dev/null | head -n 350 || true
+
             echo ""
-            echo "=== 4. OGL_VR5 KERNEL DRIVER SOURCE FILES ==="
-            find lf2000_oc_src -iname "*vr5*" -o -iname "*grp3d*" -o -iname "*vmem*"
-            for f in $(find lf2000_oc_src -type f \( -iname "*vr5*.c" -o -iname "*vr5*.h" -o -iname "*grp3d*.c" -o -iname "*cpu.c" -o -iname "*clock*.c" -o -iname "*pll*.c" \) | sort); do
-              echo "---------------- FILE: $f ----------------"
-              head -n 220 "$f"
+            echo "=== 4. NEXELL LF2000 / NXP3200 SYSTEM CLOCK & CFG HEADERS ==="
+            for f in $(find lf2000_oc_src/arch/arm -type f \( -iname "*cfg_sys*" -o -iname "*cfg_main*" -o -iname "*clock*" -o -iname "*pll*" -o -iname "*cpufreq*" -o -iname "*cpu.c" \) | sort); do
+              echo "================ FILE: $f ================"
+              cat "$f"
+            done
+
+            echo ""
+            echo "=== 5. OGL_VR5 & VMEM KERNEL DRIVER SOURCE ==="
+            for f in $(find lf2000_oc_src -type f \( -iname "*vr5*" -o -iname "*grp3d*" -o -iname "*vmem*" \) | sort); do
+              echo "================ FILE: $f ================"
+              head -n 300 "$f"
             done
           } > out/vr5_kernel_clock_audit.txt
-          head -n 120 out/vr5_kernel_clock_audit.txt
+          ls -lh out/vr5_kernel_clock_audit.txt
+          head -n 100 out/vr5_kernel_clock_audit.txt
 
       - name: Cross-Compile vr5_deep_probe (GLIBC 2.17 Safe)
         run: |
@@ -47,7 +61,9 @@ jobs:
           set -e -o pipefail
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
-          apt-get install -y --no-install-recommends gcc-8-arm-linux-gnueabi binutils-arm-linux-gnueabi
+          apt-get install -y --no-install-recommends \
+            gcc-8-arm-linux-gnueabi g++-8-arm-linux-gnueabi \
+            libc6-dev-armel-cross linux-libc-dev-armel-cross binutils-arm-linux-gnueabi
 
           cat << 'EOF' > /tmp/vr5_deep_probe.c
           #define _GNU_SOURCE
@@ -60,6 +76,7 @@ jobs:
           #include <fcntl.h>
           #include <unistd.h>
           #include <sys/mman.h>
+          #include <sys/syscall.h>
 
           typedef uint32_t u32;
           typedef uint16_t u16;
@@ -106,14 +123,14 @@ jobs:
           #define GL_FRAMEBUFFER_COMPLETE     0x8CD5
 
           static double wall_ms(void) {
-              struct timespec ts;
-              clock_gettime(CLOCK_MONOTONIC, &ts);
+              struct timespec ts = {0, 0};
+              syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts);
               return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
           }
 
           static double thread_cpu_ms(void) {
-              struct timespec ts;
-              clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+              struct timespec ts = {0, 0};
+              syscall(SYS_clock_gettime, CLOCK_THREAD_CPUTIME_ID, &ts);
               return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
           }
 
@@ -223,7 +240,6 @@ jobs:
               void (*p_glBindBuffer)(u32, u32) = dlsym(hGL, "glBindBuffer");
               void (*p_glBufferData)(u32, long, const void*, u32) = dlsym(hGL, "glBufferData");
               void (*p_glEnableVertexAttribArray)(u32) = dlsym(hGL, "glEnableVertexAttribArray");
-              void (*p_glDisableVertexAttribArray)(u32) = dlsym(hGL, "glDisableVertexAttribArray");
               void (*p_glVertexAttribPointer)(u32, int, u32, u8, int, const void*) = dlsym(hGL, "glVertexAttribPointer");
               void (*p_glGenTextures)(int, u32*) = dlsym(hGL, "glGenTextures");
               void (*p_glActiveTexture)(u32) = dlsym(hGL, "glActiveTexture");
@@ -237,7 +253,6 @@ jobs:
               void (*p_glBindRenderbuffer)(u32, u32) = dlsym(hGL, "glBindRenderbuffer");
               void (*p_glRenderbufferStorage)(u32, u32, int, int) = dlsym(hGL, "glRenderbufferStorage");
               void (*p_glFramebufferRenderbuffer)(u32, u32, u32, u32) = dlsym(hGL, "glFramebufferRenderbuffer");
-              u32  (*p_glCheckFramebufferStatus)(u32) = dlsym(hGL, "glCheckFramebufferStatus");
               void (*p_glViewport)(int, int, int, int) = dlsym(hGL, "glViewport");
               void (*p_glEnable)(u32) = dlsym(hGL, "glEnable");
               void (*p_glDepthFunc)(u32) = dlsym(hGL, "glDepthFunc");
@@ -640,7 +655,7 @@ jobs:
           CFLAGS="-O2 -marm -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector"
           arm-linux-gnueabi-gcc-8 $CFLAGS \
             -Wl,-rpath,/opt/vr5_gl/glibc_bridge \
-            -o /work/out/vr5_deep_probe /tmp/vr5_deep_probe.c -ldl -lrt
+            -o /work/out/vr5_deep_probe /tmp/vr5_deep_probe.c -ldl
 
           HI_GLIBC=$(arm-linux-gnueabi-objdump -T /work/out/vr5_deep_probe | grep -E "GLIBC_2\.(1[89]|[2-9][0-9])" || true)
           if [ -n "$HI_GLIBC" ]; then
@@ -649,10 +664,12 @@ jobs:
             exit 1
           fi
           echo "PASS: vr5_deep_probe verified 100% GLIBC 2.17 clean!"
+          arm-linux-gnueabi-readelf -d /work/out/vr5_deep_probe
           ls -lh /work/out/*
           DOCKER_EOF
 
       - name: Upload VR5 Deep-Dive Probe & Kernel GPU Clock Audit
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: vr5_deep_dive_leapstergs
