@@ -433,6 +433,7 @@ jobs:
 
           # 3. Build ARM softfp sysroot (/tmp/armel_sysroot), VR5 GLES2 static bridge (libGLESv2.a),
           #    native RetroArch gfx_ctx_vr5 driver, and linuxraw libts.so.0 touchscreen pointer hook
+          #    (100% Python 3.6 compatible for Ubuntu 18.04!)
           python3 - << 'PY_SYSROOT'
           import glob, os, re, shutil, subprocess
 
@@ -440,13 +441,16 @@ jobs:
           inc_dir = os.path.join(sysroot, "include")
           lib_dir = os.path.join(sysroot, "lib")
           pc_dir  = os.path.join(lib_dir, "pkgconfig")
+          bin_dir = os.path.join(sysroot, "bin")
           os.makedirs(inc_dir, exist_ok=True)
           os.makedirs(pc_dir, exist_ok=True)
+          os.makedirs(bin_dir, exist_ok=True)
 
           for d in ("alsa", "SDL", "GLES2", "KHR", "EGL"):
               src = os.path.join("/usr/include", d)
-              if os.path.exists(src):
-                  shutil.copytree(src, os.path.join(inc_dir, d))
+              dst = os.path.join(inc_dir, d)
+              if os.path.exists(src) and not os.path.exists(dst):
+                  shutil.copytree(src, dst)
           ft_dst = os.path.join(inc_dir, "freetype2")
           os.makedirs(ft_dst, exist_ok=True)
           for ft_src in ("/usr/include/x86_64-linux-gnu/freetype2", "/usr/include/freetype2"):
@@ -461,10 +465,10 @@ jobs:
               matches = sorted(glob.glob(f"/usr/lib/x86_64-linux-gnu/{host_pattern}") + glob.glob(f"/lib/x86_64-linux-gnu/{host_pattern}"))
               assert matches, f"Missing host library for {host_pattern}"
               host_so = matches[0]
-              dyn = subprocess.check_output(["readelf", "-d", host_so], text=True)
+              dyn = subprocess.check_output(["readelf", "-d", host_so]).decode("utf-8", "replace")
               m_sn = re.search(r"\(SONAME\)\s+Library soname:\s+\[([^\]]+)\]", dyn)
               soname = m_sn.group(1)
-              syms = subprocess.check_output(["readelf", "-Ws", "--dyn-syms", host_so], text=True)
+              syms = subprocess.check_output(["readelf", "-Ws", "--dyn-syms", host_so]).decode("utf-8", "replace")
               ver_map, funcs, objs = {}, set(), {}
               for ln in syms.splitlines():
                   p = ln.split()
@@ -1083,11 +1087,27 @@ jobs:
               "-c", "/tmp/vr5_gles2_bridge.c", "-o", "/tmp/vr5_gles2_bridge.o"
           ], check=True)
           subprocess.run(["arm-linux-gnueabi-ar", "rcs", os.path.join(lib_dir, "libGLESv2.a"), "/tmp/vr5_gles2_bridge.o"], check=True)
-          # Empty libEGL.a archive so ./configure --enable-opengles succeeds without adding DT_NEEDED libEGL.so
-          subprocess.run(["arm-linux-gnueabi-ar", "rcs", os.path.join(lib_dir, "libEGL.a")], check=True)
-          print(f"[VR5Bridge] Built libGLESv2.a with {len(protos)} GLES2 entrypoints + fb1-blanked 0.78ms VFP /dev/fb0 scanout")
 
-          # Write pkg-config .pc files using direct absolute paths (zero GitHub Actions expression collisions!)
+          # Build configure-time libEGL.a stub with all standard EGL 1.4 symbols so ./configure --enable-opengles passes check_lib
+          egl_syms = [
+              "eglGetDisplay", "eglInitialize", "eglTerminate", "eglGetConfigs", "eglChooseConfig",
+              "eglGetConfigAttrib", "eglCreateWindowSurface", "eglCreatePbufferSurface", "eglCreatePixmapSurface",
+              "eglDestroySurface", "eglQuerySurface", "eglBindAPI", "eglQueryAPI", "eglWaitClient",
+              "eglReleaseThread", "eglCreatePbufferFromClientBuffer", "eglSurfaceAttrib", "eglBindTexImage",
+              "eglReleaseTexImage", "eglSwapInterval", "eglCreateContext", "eglDestroyContext", "eglMakeCurrent",
+              "eglGetCurrentContext", "eglGetCurrentSurface", "eglGetCurrentDisplay", "eglQueryContext",
+              "eglWaitGL", "eglWaitNative", "eglSwapBuffers", "eglCopyBuffers", "eglGetProcAddress",
+              "eglQueryString", "eglGetError"
+          ]
+          open("/tmp/egl_cfg_stub.c", "w").write("\n".join(f"__attribute__((weak)) void {s}(void) {{}}" for s in egl_syms) + "\n")
+          subprocess.run([
+              "arm-linux-gnueabi-gcc-8", "-mcpu=cortex-a9", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-marm",
+              "-O2", "-fPIC", "-c", "/tmp/egl_cfg_stub.c", "-o", "/tmp/egl_cfg_stub.o"
+          ], check=True)
+          subprocess.run(["arm-linux-gnueabi-ar", "rcs", os.path.join(lib_dir, "libEGL.a"), "/tmp/egl_cfg_stub.o"], check=True)
+          print(f"[VR5Bridge] Built libGLESv2.a ({len(protos)} GLES2 entrypoints) + configure-time libEGL.a")
+
+          # Write pkg-config .pc files using direct literal paths
           pcs = {
               "alsa.pc": ("alsa", "ALSA", "1.1.3", "-lasound", ""),
               "sdl.pc": ("sdl", "SDL", "1.2.15", "-lSDL -lpthread", f"-I{inc_dir}/SDL -D_GNU_SOURCE=1 -D_REENTRANT"),
@@ -1111,8 +1131,6 @@ jobs:
               ]
               open(os.path.join(pc_dir, fn), "w").write("\n".join(pc_lines))
 
-          bin_dir = os.path.join(sysroot, "bin")
-          os.makedirs(bin_dir, exist_ok=True)
           sdl_cfg = os.path.join(bin_dir, "sdl-config")
           open(sdl_cfg, "w").write(
               "#!/bin/sh\n"
@@ -1123,15 +1141,61 @@ jobs:
               "esac\n"
           )
           os.chmod(sdl_cfg, 0o755)
+          for dst_name, target in [
+              ("arm-linux-gnueabi-gcc", "/usr/bin/arm-linux-gnueabi-gcc-8"),
+              ("arm-linux-gnueabi-g++", "/usr/bin/arm-linux-gnueabi-g++-8"),
+              ("arm-linux-gnueabi-pkg-config", "/usr/bin/pkg-config"),
+              ("arm-linux-gnueabi-sdl-config", sdl_cfg),
+          ]:
+              lp = os.path.join(bin_dir, dst_name)
+              if os.path.exists(lp): os.unlink(lp)
+              os.symlink(target, lp)
 
-          # 4. Introspect RetroArch v1.9.7 gfx/video_context_driver.h & generate gfx/drivers_context/vr5_ctx.c
-          vcd_h = open("/work/ra_src/gfx/video_context_driver.h", "r", encoding="utf-8").read()
-          m_st = re.search(r"struct\s+gfx_ctx_driver\s*\{(.*?)\}\s*;", vcd_h, re.S)
+          # 4. Parse exact struct gfx_ctx_driver parameter signatures from gfx/video_context_driver.h & generate vr5_ctx.c
+          vcd_h_path = "/work/ra_src/gfx/video_context_driver.h"
+          vcd_h = open(vcd_h_path, "r", encoding="utf-8").read()
+          m_st = re.search(r"struct\s+gfx_ctx_driver\s*\{(.*?)\}\s*(?:gfx_ctx_driver_t)?\s*;", vcd_h, re.S)
           assert m_st, "struct gfx_ctx_driver not found!"
           st_body = re.sub(r"/\*.*?\*/", "", m_st.group(1), flags=re.S)
           st_body = re.sub(r"//[^\n]*", "", st_body)
 
-          vr5_ctx_c = r'''/* RetroArch Native Nexell VR5 GLES2 Context Driver for LeapsterGS */
+          pure_kw = {"void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "bool", "const", "struct", "enum"}
+          members = []
+          for raw_stmt in st_body.split(";"):
+              s = " ".join(raw_stmt.strip().split())
+              if not s or s.startswith("#"):
+                  continue
+              mf = re.match(r"^(?P<ret>.+?)\(\s*\*\s*(?P<name>[A-Za-z_]\w*)\s*\)\s*\((?P<params>.*)\)$", s)
+              if mf:
+                  ret = mf.group("ret").strip()
+                  name = mf.group("name").strip()
+                  p_str = mf.group("params").strip()
+                  if not p_str or p_str == "void":
+                      norm_params = []
+                  else:
+                      norm_params = []
+                      for idx, part in enumerate(p_str.split(",")):
+                          p = " ".join(part.strip().split())
+                          if p.endswith("*"):
+                              ptype = p
+                          else:
+                              toks = p.replace("*", " * ").split()
+                              if len(toks) >= 2 and toks[-2] in ("struct", "enum"):
+                                  ptype = p
+                              elif toks[-1] in pure_kw or toks[-1].endswith("_t"):
+                                  ptype = p
+                              elif len(toks) >= 2:
+                                  ptype = re.sub(r"\b" + re.escape(toks[-1]) + r"\s*$", "", p).strip()
+                              else:
+                                  ptype = p
+                          norm_params.append((ptype, f"a{idx}"))
+                  members.append(("fn", ret, name, norm_params))
+              else:
+                  ms = re.search(r"^(?P<type>.+?)\s*(?P<name>[A-Za-z_]\w*)$", s)
+                  if ms:
+                      members.append(("val", ms.group("type").strip(), ms.group("name").strip(), []))
+
+          ctx_out = [r'''/* RetroArch Native Nexell VR5 GLES2 Context Driver for LeapsterGS */
           #include <stdlib.h>
           #include <string.h>
           #include <stdbool.h>
@@ -1159,174 +1223,122 @@ jobs:
           } vr5_ctx_data_t;
 
           static enum gfx_ctx_api vr5_api = GFX_CTX_OPENGL_ES_API;
+          ''']
 
-          static void vr5_ctx_destroy(void *data)
-          {
-             vr5_bridge_restore_fb0();
-             if (data)
-                free(data);
+          implemented = {
+              "init", "destroy", "get_api", "bind_api", "swap_interval",
+              "set_video_mode", "get_video_size", "refresh_rate_get", "get_refresh_rate",
+              "check_window", "has_focus", "suppress_screensaver", "swap_buffers",
+              "input_driver", "get_proc_address", "show_mouse",
+              "get_flags", "set_flags", "bind_hw_render"
           }
 
-          static void *vr5_ctx_init(void *video_driver)
-          {
-             (void)video_driver;
-             vr5_ctx_data_t *vr5 = (vr5_ctx_data_t*)calloc(1, sizeof(*vr5));
-             if (!vr5)
-                return NULL;
-             vr5->width  = 320;
-             vr5->height = 240;
-             if (!vr5_bridge_ensure_init(vr5->use_hw_ctx))
-             {
-                RARCH_ERR("[VR5]: Failed to initialize Nexell VR5 GLES2 hardware bridge.\n");
-                free(vr5);
-                return NULL;
-             }
-             RARCH_LOG("[VR5]: Native VR5 GLES2 context ready (320x240 @ 60.132 Hz -> VFP /dev/fb0).\n");
-             return vr5;
-          }
+          desig = []
+          for kind, ret, name, params in members:
+              if kind == "val":
+                  if name == "has_windowed":
+                      desig.append(f"   .{name} = false,")
+                  elif name == "ident":
+                      desig.append(f'   .{name} = "vr5",')
+                  else:
+                      desig.append(f"   .{name} = 0,")
+                  continue
+              if name not in implemented:
+                  desig.append(f"   .{name} = NULL,")
+                  continue
 
-          static void vr5_ctx_get_video_size(void *data, unsigned *width, unsigned *height)
-          {
-             vr5_ctx_data_t *vr5 = (vr5_ctx_data_t*)data;
-             *width  = vr5 ? vr5->width  : 320;
-             *height = vr5 ? vr5->height : 240;
-          }
+              fn_sym = f"vr5_ctx_{name}"
+              sig_args = ", ".join(f"{pt} {pn}" for pt, pn in params) if params else "void"
+              vcasts = " ".join(f"(void){pn};" for _, pn in params)
 
-          static bool vr5_ctx_set_video_mode(void *data, unsigned width, unsigned height, bool fullscreen)
-          {
-             (void)width;
-             (void)height;
-             (void)fullscreen;
-             vr5_ctx_data_t *vr5 = (vr5_ctx_data_t*)data;
-             if (!vr5)
-                return false;
-             vr5->width  = 320;
-             vr5->height = 240;
-             return vr5_bridge_ensure_init(vr5->use_hw_ctx);
-          }
+              if name == "init":
+                  body_c = (
+                      f"   {vcasts}\n"
+                      "   vr5_ctx_data_t *vr5 = (vr5_ctx_data_t*)calloc(1, sizeof(*vr5));\n"
+                      "   if (!vr5) return NULL;\n"
+                      "   vr5->width = 320; vr5->height = 240;\n"
+                      "   if (!vr5_bridge_ensure_init(vr5->use_hw_ctx)) {\n"
+                      "      RARCH_ERR(\"[VR5]: Failed to initialize Nexell VR5 GLES2 hardware bridge.\\n\");\n"
+                      "      free(vr5);\n"
+                      "      return NULL;\n"
+                      "   }\n"
+                      "   RARCH_LOG(\"[VR5]: Native VR5 GLES2 context ready (320x240 @ 60.132 Hz -> VFP /dev/fb0).\\n\");\n"
+                      "   return vr5;"
+                  )
+              elif name == "destroy":
+                  p0 = params[0][1] if params else "NULL"
+                  body_c = f"   {vcasts}\n   vr5_bridge_restore_fb0();\n   if ({p0}) free({p0});"
+              elif name == "get_api":
+                  body_c = f"   {vcasts}\n   return vr5_api;"
+              elif name == "bind_api":
+                  api_p = next((pn for pt, pn in params if "gfx_ctx_api" in pt), params[1][1] if len(params) > 1 else "GFX_CTX_OPENGL_ES_API")
+                  body_c = f"   {vcasts}\n   vr5_api = {api_p};\n   return ({api_p} == GFX_CTX_OPENGL_ES_API);"
+              elif name == "swap_interval":
+                  iv_p = params[-1][1]
+                  body_c = f"   {vcasts}\n   vr5_bridge_set_swap_interval(((int){iv_p} > 0) ? (unsigned){iv_p} : 0u);"
+              elif name == "set_video_mode":
+                  d_p = params[0][1]
+                  body_c = (
+                      f"   {vcasts}\n"
+                      f"   vr5_ctx_data_t *vr5 = (vr5_ctx_data_t*){d_p};\n"
+                      "   if (!vr5) return false;\n"
+                      "   vr5->width = 320; vr5->height = 240;\n"
+                      "   return vr5_bridge_ensure_init(vr5->use_hw_ctx);"
+                  )
+              elif name == "get_video_size":
+                  d_p, w_p, h_p = params[0][1], params[1][1], params[2][1]
+                  body_c = (
+                      f"   {vcasts}\n"
+                      f"   vr5_ctx_data_t *vr5 = (vr5_ctx_data_t*){d_p};\n"
+                      f"   if ({w_p}) *{w_p} = vr5 ? vr5->width  : 320;\n"
+                      f"   if ({h_p}) *{h_p} = vr5 ? vr5->height : 240;"
+                  )
+              elif name in ("refresh_rate_get", "get_refresh_rate"):
+                  body_c = f"   {vcasts}\n   return 60.132f;"
+              elif name == "check_window":
+                  q_p, r_p, w_p, h_p = params[1][1], params[2][1], params[3][1], params[4][1]
+                  body_c = (
+                      f"   {vcasts}\n"
+                      f"   if ({q_p}) *{q_p} = false;\n"
+                      f"   if ({r_p}) *{r_p} = false;\n"
+                      f"   if ({w_p}) *{w_p} = 320;\n"
+                      f"   if ({h_p}) *{h_p} = 240;"
+                  )
+              elif name == "has_focus":
+                  body_c = f"   {vcasts}\n   return true;"
+              elif name == "suppress_screensaver":
+                  body_c = f"   {vcasts}\n   return false;"
+              elif name == "swap_buffers":
+                  body_c = f"   {vcasts}\n   vr5_bridge_swap_buffers();"
+              elif name == "input_driver":
+                  in_p, ind_p = params[-2][1], params[-1][1]
+                  body_c = f"   {vcasts}\n   if ({in_p}) *{in_p} = NULL;\n   if ({ind_p}) *{ind_p} = NULL;"
+              elif name == "get_proc_address":
+                  sym_p = params[0][1]
+                  body_c = f"   return ({ret})vr5_bridge_get_proc_address({sym_p});"
+              elif name == "show_mouse":
+                  body_c = f"   {vcasts}"
+              elif name == "get_flags":
+                  body_c = f"   {vcasts}\n   return 0;"
+              elif name == "set_flags":
+                  body_c = f"   {vcasts}"
+              elif name == "bind_hw_render":
+                  d_p, en_p = params[0][1], params[-1][1]
+                  body_c = (
+                      f"   {vcasts}\n"
+                      f"   vr5_ctx_data_t *vr5 = (vr5_ctx_data_t*){d_p};\n"
+                      f"   if (vr5 && {en_p} && !vr5->use_hw_ctx) {{\n"
+                      "      vr5->use_hw_ctx = true;\n"
+                      "      vr5_bridge_ensure_init(true);\n"
+                      "   }\n"
+                      f"   vr5_bridge_bind_hw_render({en_p});"
+                  )
+              ctx_out.append(f"static {ret} {fn_sym}({sig_args})\n{{\n{body_c}\n}}\n")
+              desig.append(f"   .{name} = {fn_sym},")
 
-          static void vr5_ctx_check_window(void *data, bool *quit, bool *resize,
-                unsigned *width, unsigned *height)
-          {
-             (void)data;
-             *quit   = false;
-             *resize = false;
-             *width  = 320;
-             *height = 240;
-          }
-
-          static bool vr5_ctx_has_focus(void *data) { (void)data; return true; }
-          static bool vr5_ctx_suppress_screensaver(void *data, bool enable) { (void)data; (void)enable; return false; }
-
-          static void vr5_ctx_swap_buffers(void *data)
-          {
-             (void)data;
-             vr5_bridge_swap_buffers();
-          }
-
-          static void vr5_ctx_input_driver(void *data, const char *name,
-                input_driver_t **input, void **input_data)
-          {
-             (void)data;
-             (void)name;
-             *input      = NULL;
-             *input_data = NULL;
-          }
-
-          static gfx_ctx_proc_t vr5_ctx_get_proc_address(const char *symbol)
-          {
-             return (gfx_ctx_proc_t)vr5_bridge_get_proc_address(symbol);
-          }
-
-          static enum gfx_ctx_api vr5_ctx_get_api(void) { return vr5_api; }
-
-          static bool vr5_ctx_bind_api(void *video_driver, enum gfx_ctx_api api,
-                unsigned major, unsigned minor)
-          {
-             (void)video_driver;
-             (void)major;
-             (void)minor;
-             vr5_api = api;
-             return (api == GFX_CTX_OPENGL_ES_API);
-          }
-
-          static void vr5_ctx_show_mouse(void *data, bool state) { (void)data; (void)state; }
-
-          static void vr5_ctx_bind_hw_render(void *data, bool enable)
-          {
-             vr5_ctx_data_t *vr5 = (vr5_ctx_data_t*)data;
-             if (vr5 && enable && !vr5->use_hw_ctx)
-             {
-                vr5->use_hw_ctx = true;
-                vr5_bridge_ensure_init(true);
-             }
-             vr5_bridge_bind_hw_render(enable);
-          }
-
-          static uint32_t vr5_ctx_get_flags(void *data) { (void)data; return 0; }
-          static void vr5_ctx_set_flags(void *data, uint32_t flags) { (void)data; (void)flags; }
-
-          static void vr5_ctx_swap_interval(void *data, int interval)
-          {
-             (void)data;
-             vr5_bridge_set_swap_interval((interval > 0) ? (unsigned)interval : 0u);
-          }
-
-          static float vr5_ctx_get_refresh_rate(void *data)
-          {
-             (void)data;
-             return 60.132f;
-          }
-
-          const gfx_ctx_driver_t gfx_ctx_vr5 = {
-             .ident = "vr5"
-          };
-          '''
-
-          field_names = []
-          for raw_stmt in st_body.split(";"):
-              s = " ".join(raw_stmt.strip().split())
-              if not s: continue
-              mf = re.search(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)", s)
-              if mf:
-                  field_names.append(mf.group(1))
-              else:
-                  ms = re.search(r"([A-Za-z_]\w*)\s*$", s)
-                  if ms:
-                      field_names.append(ms.group(1))
-          print(f"[RetroArch] gfx_ctx_driver_t fields ({len(field_names)}): {field_names}")
-
-          fmap = {
-              "init": "vr5_ctx_init",
-              "destroy": "vr5_ctx_destroy",
-              "get_api": "vr5_ctx_get_api",
-              "bind_api": "vr5_ctx_bind_api",
-              "swap_interval": "vr5_ctx_swap_interval",
-              "set_video_mode": "vr5_ctx_set_video_mode",
-              "get_video_size": "vr5_ctx_get_video_size",
-              "refresh_rate_get": "vr5_ctx_get_refresh_rate",
-              "get_refresh_rate": "vr5_ctx_get_refresh_rate",
-              "check_window": "vr5_ctx_check_window",
-              "has_focus": "vr5_ctx_has_focus",
-              "suppress_screensaver": "vr5_ctx_suppress_screensaver",
-              "has_windowed": "false",
-              "swap_buffers": "vr5_ctx_swap_buffers",
-              "input_driver": "vr5_ctx_input_driver",
-              "get_proc_address": "vr5_ctx_get_proc_address",
-              "show_mouse": "vr5_ctx_show_mouse",
-              "ident": '"vr5"',
-              "get_flags": "vr5_ctx_get_flags",
-              "set_flags": "vr5_ctx_set_flags",
-              "bind_hw_render": "vr5_ctx_bind_hw_render",
-          }
-          desig = [f"   .{fnm} = {fmap.get(fnm, 'NULL')}," for fnm in field_names]
-          vr5_ctx_c = re.sub(
-              r"const gfx_ctx_driver_t gfx_ctx_vr5 = \{.*?\};",
-              "const gfx_ctx_driver_t gfx_ctx_vr5 = {\n" + "\n".join(desig) + "\n};",
-              vr5_ctx_c,
-              flags=re.S,
-          )
-          open("/work/ra_src/gfx/drivers_context/vr5_ctx.c", "w", encoding="utf-8").write(vr5_ctx_c)
+          ctx_out.append("const gfx_ctx_driver_t gfx_ctx_vr5 = {\n" + "\n".join(desig) + "\n};\n")
+          open("/work/ra_src/gfx/drivers_context/vr5_ctx.c", "w", encoding="utf-8").write("\n".join(ctx_out))
+          print(f"[RetroArch] Generated vr5_ctx.c matching all {len(members)} struct gfx_ctx_driver members")
 
           if "gfx_ctx_vr5" not in vcd_h:
               vcd_h_new, n_vh = re.subn(
@@ -1334,14 +1346,14 @@ jobs:
                   r"extern const gfx_ctx_driver_t gfx_ctx_vr5;\n\1",
                   vcd_h, count=1
               )
-              assert n_vh == 1
-              open("/work/ra_src/gfx/video_context_driver.h", "w", encoding="utf-8").write(vcd_h_new)
+              if n_vh >= 1:
+                  open(vcd_h_path, "w", encoding="utf-8").write(vcd_h_new)
 
           vcd_c_path = "/work/ra_src/gfx/video_context_driver.c"
           vcd_c = open(vcd_c_path, "r", encoding="utf-8").read()
           vcd_c_new, n_vc = re.subn(
-              r"(static\s+const\s+gfx_ctx_driver_t\s*\*\s*gfx_ctx_(?:gl_)?drivers\s*\[\s*\]\s*=\s*\{)",
-              r"\1\n   &gfx_ctx_vr5,",
+              r"(static\s+const\s+gfx_ctx_driver_t\s*\*\s*(?:const\s+)?gfx_ctx_(?:gl_)?drivers\s*\[\s*\]\s*=\s*\{)",
+              r"extern const gfx_ctx_driver_t gfx_ctx_vr5;\n\1\n   &gfx_ctx_vr5,",
               vcd_c
           )
           assert n_vc >= 1, "gfx_ctx_*drivers[] not found in video_context_driver.c"
@@ -1367,6 +1379,14 @@ jobs:
           #include <dlfcn.h>
           #include <sys/time.h>
           #include <unistd.h>
+          #ifndef RETRO_DEVICE_POINTER
+          #define RETRO_DEVICE_POINTER 6
+          #endif
+          #ifndef RETRO_DEVICE_ID_POINTER_X
+          #define RETRO_DEVICE_ID_POINTER_X 0
+          #define RETRO_DEVICE_ID_POINTER_Y 1
+          #define RETRO_DEVICE_ID_POINTER_PRESSED 2
+          #endif
           struct leap_ra_tsdev;
           struct leap_ra_sample { int x; int y; unsigned int pressure; struct timeval tv; };
           static void *g_ra_ts_dl = NULL;
@@ -1416,22 +1436,17 @@ jobs:
              return 0;
           }
           '''
-                  m_poll = re.search(r"(static\s+void\s+linuxraw_input_poll\s*\(\s*void\s*\*\s*\w+\s*\)\s*\{)", lri)
-                  m_ptr  = re.search(r"(case\s+RETRO_DEVICE_POINTER\s*:|case\s+RARCH_DEVICE_POINTER_SCREEN\s*:)", lri)
+                  m_poll = re.search(r"(static\s+void\s+linuxraw_input_poll\s*\([^)]*\)\s*\{)", lri, re.S)
                   if m_poll:
                       lri = lri[:m_poll.start()] + ts_helper + "\n" + lri[m_poll.start():m_poll.end()] + "\n   leap_ra_poll_tslib();" + lri[m_poll.end():]
-                      if m_ptr:
-                          lri = re.sub(
-                              r"(case\s+RETRO_DEVICE_POINTER\s*:\s*(?:case\s+RARCH_DEVICE_POINTER_SCREEN\s*:)?)",
-                              r"\1\n         if (g_ra_ts_dev) return leap_ra_pointer_state(id);",
-                              lri, count=1
-                          )
-                      else:
-                          lri = re.sub(
-                              r"(switch\s*\(\s*device\s*\)\s*\{)",
-                              r"\1\n      case RETRO_DEVICE_POINTER:\n      case RARCH_DEVICE_POINTER_SCREEN:\n         return leap_ra_pointer_state(id);",
-                              lri, count=1
-                          )
+                      m_st_fn = re.search(r"(static\s+int16_t\s+linuxraw_input_state\s*\(([^)]*)\)\s*\{)", lri, re.S)
+                      if m_st_fn:
+                          st_args = [a.strip() for a in m_st_fn.group(2).split(",") if a.strip()]
+                          if len(st_args) >= 4:
+                              dev_var = re.search(r"([A-Za-z_]\w*)\s*$", st_args[-3]).group(1)
+                              id_var  = re.search(r"([A-Za-z_]\w*)\s*$", st_args[-1]).group(1)
+                              hook = f"\n   if ((({dev_var} & 0xff) == RETRO_DEVICE_POINTER) && g_ra_ts_dev) return leap_ra_pointer_state({id_var});"
+                              lri = lri[:m_st_fn.end()] + hook + lri[m_st_fn.end():]
                       open(lr_in_path, "w", encoding="utf-8").write(lri)
                       print("[RetroArch] Added native libts.so.0 touchscreen RETRO_DEVICE_POINTER support to linuxraw_input.c")
           PY_SYSROOT
@@ -1476,6 +1491,8 @@ jobs:
             --enable-builtinzlib \
             --enable-rgui 2>&1 | tee /work/build_retroarch_vr5.log
 
+          echo "{ leap_vr5_host_get_egl; };" > /tmp/vr5_export.syms
+
           # Enforce exact OpenGL ES 2.0 + VR5 static bridge flags in config.mk & config.h (disable generic HAVE_EGL)
           python3 - << 'PY_CFGMK'
           import re
@@ -1484,11 +1501,17 @@ jobs:
               if re.search(rf"^{k}\s*:?=", txt, re.M):
                   return re.sub(rf"^{k}\s*:?=.*$", f"{k} = {v}", txt, flags=re.M)
               return txt + f"\n{k} = {v}\n"
-          for k, v in [("HAVE_OPENGLES", "1"), ("HAVE_OPENGLES2", "1"), ("HAVE_GLSL", "1"),
-                       ("HAVE_EGL", "0"), ("HAVE_UDEV", "0"), ("HAVE_ALSA", "1"), ("HAVE_SDL", "1"),
-                       ("HAVE_FREETYPE", "1"), ("HAVE_RGUI", "1"), ("HAVE_THREADS", "1"),
-                       ("HAVE_ZLIB", "1"), ("HAVE_BUILTINZLIB", "1"), ("HAVE_RPNG", "1"), ("HAVE_NEON", "0")]:
+          for k, v in [
+              ("HAVE_OPENGLES", "1"), ("HAVE_OPENGLES2", "1"), ("HAVE_GLSL", "1"),
+              ("HAVE_EGL", "0"), ("HAVE_UDEV", "0"), ("HAVE_ALSA", "1"), ("HAVE_SDL", "1"),
+              ("HAVE_FREETYPE", "1"), ("HAVE_RGUI", "1"), ("HAVE_THREADS", "1"),
+              ("HAVE_ZLIB", "1"), ("HAVE_BUILTINZLIB", "1"), ("HAVE_RPNG", "1"), ("HAVE_NEON", "0"),
+              ("EGL_LIBS", ""),
+              ("GLES_LIBS", "/tmp/armel_sysroot/lib/libGLESv2.a /tmp/leap_glibc218_shim.o -Wl,--dynamic-list=/tmp/vr5_export.syms -ldl"),
+          ]:
               mk = set_mk(mk, k, v)
+          mk += "\nLDFLAGS += /tmp/leap_glibc218_shim.o -Wl,--dynamic-list=/tmp/vr5_export.syms\n"
+          mk += "LIBS += /tmp/armel_sysroot/lib/libGLESv2.a -ldl -lm -lpthread -lrt\n"
           open("/work/ra_src/config.mk", "w").write(mk)
 
           ch = open("/work/ra_src/config.h", "r").read()
@@ -1500,11 +1523,7 @@ jobs:
           print("[RetroArch] Locked config.mk & config.h for VR5 GLES2 + ALSA + SDL + FreeType + RGUI")
           PY_CFGMK
 
-          echo "{ leap_vr5_host_get_egl; };" > /tmp/vr5_export.syms
-          make -j"$(nproc)" V=1 \
-            EXTRA_GL_LIBS="/tmp/armel_sysroot/lib/libGLESv2.a /tmp/leap_glibc218_shim.o -Wl,--dynamic-list=/tmp/vr5_export.syms -ldl -lm -lpthread -lrt" \
-            LIBS="-L/tmp/armel_sysroot/lib /tmp/armel_sysroot/lib/libGLESv2.a /tmp/leap_glibc218_shim.o -Wl,--dynamic-list=/tmp/vr5_export.syms -lasound -lfreetype -lSDL -lpthread -ldl -lm -lrt" \
-            2>&1 | tee -a /work/build_retroarch_vr5.log
+          make -j"$(nproc)" V=1 2>&1 | tee -a /work/build_retroarch_vr5.log
 
           cp -f /work/ra_src/retroarch /work/out_pkg/retroarch
 
