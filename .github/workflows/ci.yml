@@ -1,4 +1,4 @@
-name: Unified Step 49r3 (VR5 Step-B Hardware 3D + Private-Safe TexCache + Clip-Z Fix + LTO Clean) - Build DSperate LeapsterGS Core
+name: Unified Step 49r4 (VR5 Step-B Hardware 3D + Private-Safe TexCache + Clip-Z Fix + LTO Clean) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step49r3-vr5b3d-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step49r4-vr5b3d-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
     steps:
       - name: Clone Upstream DSperate & dsperate-lr
         run: |
-          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step49r3_audit.txt build_dsperate_step49r3.log
+          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step49r4_audit.txt build_dsperate_step49r4.log
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/beebono/DSperate.git dsperate_src
           git clone --depth 1 https://github.com/thwonp/dsperate-lr.git dsperate_lr_src
           {
@@ -24,7 +24,7 @@ jobs:
             git -C dsperate_src log -1 --format="%H (%ci) %s"
             echo -n "thwonp/dsperate-lr: "
             git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-          } > dsperate_step49r3_audit.txt
+          } > dsperate_step49r4_audit.txt
 
       - name: Generate dsperate_libretro.info
         run: |
@@ -40,7 +40,7 @@ jobs:
           database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
           license = "GPLv3+"
           permissions = "dynarec_optional"
-          display_version = "v4.2.0-leapstergs-unified-v49r3-vr5b3d"
+          display_version = "v4.2.0-leapstergs-unified-v49r4-vr5b3d"
           supports_no_game = "false"
           firmware_count = 3
           firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -59,7 +59,7 @@ jobs:
           python3 - << 'PYEOF'
           import os, re
 
-          audit = open("dsperate_step49r3_audit.txt", "a", encoding="utf-8")
+          audit = open("dsperate_step49r4_audit.txt", "a", encoding="utf-8")
           def log_patch(msg):
               print(msg)
               audit.write(msg + "\n")
@@ -392,7 +392,7 @@ jobs:
           assert n_tck == 1 and n_tcc == 1 and n_tcret >= 1 and n_tcf1 == 1 and n_tcdec_cnt == 2, f"tck={n_tck} tcc={n_tcc} tcret={n_tcret} tcf1={n_tcf1} tcdec={n_tcdec_cnt}"
 
           open(tcc_path, "w", encoding="utf-8").write(tcc_txt)
-          log_patch(f"[V49r3-TexCache] O(1) intrusive doubly-linked LRU + private-safe leap_vr5_ensure_last_tex ({n_tcret} returns hooked)")
+          log_patch(f"[V49r4-TexCache] O(1) intrusive doubly-linked LRU + private-safe leap_vr5_ensure_last_tex ({n_tcret} returns hooked)")
 
           # Cap unused DSi 16MB Main RAM down to 4MB NDS footprint and release zeroed 64KB+ pages via MADV_DONTNEED
           bus_h_path = "dsperate_src/src/core/mem/bus.h"
@@ -3751,7 +3751,7 @@ jobs:
           v_fields = parse_flat_struct_fields(vtx_body)
           p_map = {f[1]: f for f in p_fields}
           v_map = {f[1]: f for f in v_fields}
-          log_patch(f"[V49r3-StructFields] Polygon={[f'{t} {n}[{d}]' if d else f'{t} {n}' for t,n,d in p_fields]} | Vertex={[f'{t} {n}[{d}]' if d else f'{t} {n}' for t,n,d in v_fields]}")
+          log_patch(f"[V49r4-StructFields] Polygon={[f'{t} {n}[{d}]' if d else f'{t} {n}' for t,n,d in p_fields]} | Vertex={[f'{t} {n}[{d}]' if d else f'{t} {n}' for t,n,d in v_fields]}")
 
           poly_verts_f = None
           for ftype, fname, fdim in p_fields:
@@ -3767,6 +3767,12 @@ jobs:
               m_rf = re.search(r"\bvoid\s+Renderer3D::render\s*\(\s*const\s+Gpu3D\s*&\s*(\w+)\s*\)\s*\{", r3dc_clean)
               assert m_rf, "Renderer3D::render not found in render3d.cpp"
               gpu_arg = m_rf.group(1)
+              for _m_g3d in re.finditer(r"\b(?:class|struct)\s+Gpu3D\b[^{;]*\{", g3dh_clean):
+                  _b_g3d, _ = span_block(g3dh_clean, _m_g3d.end())
+                  for _m_mth in re.finditer(r"\bconst\s+(?:\w+::)*Vertex\s*&\s*(\w+)\s*\(\s*(?:ds::)?(?:u16|u32|size_t|unsigned|int)\b[^)]*\)\s*const\b", _b_g3d):
+                      return f"leap_vr5_vref({gpu_arg}.{_m_mth.group(1)}(p.{poly_verts_f}[_vi]))", None
+                  for _m_mth in re.finditer(r"\bconst\s+(?:\w+::)*Vertex\s*\*\s*(\w+)\s*\(\s*\)\s*const\b", _b_g3d):
+                      return f"leap_vr5_vref({gpu_arg}.{_m_mth.group(1)}()[p.{poly_verts_f}[_vi]])", None
               rf_body, _ = span_block(r3dc_clean, m_rf.end())
               m_live = re.search(r"\bu32\s+live\s*=\s*0\s*;", rf_body)
               pre_live = rf_body[:m_live.start()] if m_live else rf_body
@@ -3815,18 +3821,18 @@ jobs:
 
               # 1. Trace actual rasterizer vertex lookups in render3d.cpp (direct, multi-chain e.p->vtx, pointer +, 2-step vi, vlcur/vrcur)
               cands = []
-              for m in re.finditer(rf"([A-Za-z_][\w.>\-()]*)\s*\[\s*[^;\[\]]*?(?:\.|->){re.escape(poly_verts_f)}\s*\[", r3dc_clean):
+              for m in re.finditer(rf"([A-Za-z_][\w.>\-]*)\s*\[\s*[^;\[\]]*?(?:\.|->){re.escape(poly_verts_f)}\s*\[", r3dc_clean):
                   cands.append(m.group(1))
-              for m in re.finditer(rf"([A-Za-z_][\w.>\-()]*)\s*\+\s*[^;+]*?(?:\.|->){re.escape(poly_verts_f)}\s*\[", r3dc_clean):
+              for m in re.finditer(rf"([A-Za-z_][\w.>\-]*)\s*\+\s*[^;+]*?(?:\.|->){re.escape(poly_verts_f)}\s*\[", r3dc_clean):
                   cands.append(m.group(1))
               for m_idx in re.finditer(rf"\b([A-Za-z_]\w*)\s*=\s*[^;]*?(?:\.|->){re.escape(poly_verts_f)}\s*\[[^;]*;", r3dc_clean):
                   iv = m_idx.group(1)
                   win = r3dc_clean[m_idx.end():m_idx.end() + 450]
-                  for m2 in re.finditer(rf"([A-Za-z_][\w.>\-()]*)\s*(?:\[\s*{re.escape(iv)}\b|\+\s*{re.escape(iv)}\b)", win):
+                  for m2 in re.finditer(rf"([A-Za-z_][\w.>\-]*)\s*(?:\[\s*{re.escape(iv)}\b|\+\s*{re.escape(iv)}\b)", win):
                       cands.append(m2.group(1))
-              for m in re.finditer(r"\b(?:vlcur|vrcur|vlnext|vrnext)\s*=\s*&?\s*([A-Za-z_][\w.>\-()]*)\s*(?:\[|\+)", r3dc_clean):
+              for m in re.finditer(r"\b(?:vlcur|vrcur|vlnext|vrnext)\s*=\s*&?\s*([A-Za-z_][\w.>\-]*)\s*(?:\[|\+)", r3dc_clean):
                   cands.append(m.group(1))
-              for m in re.finditer(r"\bconst\s+(?:\w+::)*Vertex\s*[*&]+\s*(?:const\s+)?\w+\s*=\s*&?\s*([A-Za-z_][\w.>\-()]*)\s*(?:\[|\+)", r3dc_clean):
+              for m in re.finditer(r"\bconst\s+(?:\w+::)*Vertex\s*[*&]+\s*(?:const\s+)?\w+\s*=\s*&?\s*([A-Za-z_][\w.>\-]*)\s*(?:\[|\+)", r3dc_clean):
                   cands.append(m.group(1))
 
               for c in cands:
@@ -3989,7 +3995,7 @@ jobs:
           m_ys = re.search(rf"(?:->|\.)\s*{re.escape(vy_base)}(?:\[1\])?\s*>>\s*(\d+)", r3dc_clean)
           x_sh = int(m_xs.group(1)) if m_xs else 0
           y_sh = int(m_ys.group(1)) if m_ys else 0
-          log_patch(f"[V49r3-VR5-StepB-Schema] Polygon(n={poly_nverts_f}, v={poly_verts_f}[{vtx_ftype}]->{vtx_elem_expr}, attr={poly_attr_f}) Vertex(x={vx_e}>>{x_sh}, y={vy_e}>>{y_sh}, z={z_mode_tag}, w={vw_e})")
+          log_patch(f"[V49r4-VR5-StepB-Schema] Polygon(n={poly_nverts_f}, v={poly_verts_f}[{vtx_ftype}]->{vtx_elem_expr}, attr={poly_attr_f}) Vertex(x={vx_e}>>{x_sh}, y={vy_e}>>{y_sh}, z={z_mode_tag}, w={vw_e})")
 
           vr5_r3d_decls = """
           #include <cstdint>
@@ -4042,7 +4048,7 @@ jobs:
           _, r3d_close_cur = span_block(r3d_txt, m_r3d_cur.end())
 
           m_vr5_anchor = re.search(r"(u32\s+live\s*=\s*0\s*;\s*u64\s+_prev_tkey\s*=\s*~u64\{0\}\s*;)", r3d_txt)
-          assert m_vr5_anchor, "V49r3 anchor in Renderer3D::render not found"
+          assert m_vr5_anchor, "V49r4 anchor in Renderer3D::render not found"
           hook_pos = m_vr5_anchor.start()
           assert m_r3d_cur.end() < hook_pos < r3d_close_cur, "u32 live = 0 anchor is outside Renderer3D::render!"
 
@@ -4089,16 +4095,16 @@ jobs:
           finish_stmt = "_vr5_hw_done = true;" if epilogue_pos is not None else "rendered_once_ = true; return;"
 
           vr5_hook_block = f"""
-            // === V49r3 Step-B: Nexell VR5 Offscreen Hardware 3D Rasterizer (256x192 FBO_3D) ===
-            bool _vr5_hw_done = false;
+            // === V49r4 Step-B: Nexell VR5 Offscreen Hardware 3D Rasterizer (256x192 FBO_3D) ===
+            bool _vr5_hw_done = false; (void)_vr5_hw_done;
             uint32_t* const _vr5_out_dst = leap_vr5_dst_ptr(out_dst_);
             if (_vr5_out_dst != nullptr && leap_vr5_3d_WantHw() && (dispcnt_ & 0x4000u) == 0u) {{
               clear_line(0);
               const u32 _cc6665 = color_[row_of(0) + 1];
               const u32 _cd24   = static_cast<u32>(depth_[row_of(0) + 1]) & 0xFFFFFFu;
 
-              static thread_local std::vector<LeapVr5Vtx>   _vr5_vbo;
-              static thread_local std::vector<LeapVr5Batch> _vr5_batches;
+              static std::vector<LeapVr5Vtx>   _vr5_vbo;
+              static std::vector<LeapVr5Batch> _vr5_batches;
               _vr5_vbo.clear();
               _vr5_batches.clear();
               if (_vr5_vbo.capacity() < 6144u) _vr5_vbo.reserve(6144u);
@@ -4320,7 +4326,7 @@ jobs:
               r3d_txt = r3d_txt[:hook_pos] + vr5_hook_block + "\n  " + r3d_txt[hook_pos:]
 
           open(r3d_path, "w", encoding="utf-8").write(r3d_txt)
-          log_patch(f"[V49r3-VR5-StepB-Render3D] Injected VR5 Offscreen 256x192 Hardware 3D Rasterizer (epilogue_preserved={epilogue_pos is not None})")
+          log_patch(f"[V49r4-VR5-StepB-Render3D] Injected VR5 Offscreen 256x192 Hardware 3D Rasterizer (epilogue_preserved={epilogue_pos is not None})")
 
 
           # 8. Scheduler: Fractional M/32 ARM9 + 50%/25% ARM7 Debt Coalescer + PXI Yield Coalescing:
@@ -6401,7 +6407,7 @@ jobs:
             if (!telemetry_on || tfp) return;
             tfp = std::fopen("/tmp/dsperate_telemetry.log", "w");
             if (tfp) {
-              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 49r3 (VR5 Step-B Offscreen Hardware 3D @ 256x192 + VMEM TexCache + 5.5MB JIT Arena) ===\n", tfp);
+              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 49r4 (VR5 Step-B Offscreen Hardware 3D @ 256x192 + VMEM TexCache + 5.5MB JIT Arena) ===\n", tfp);
               std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:vb:gp:rb|p:d) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n", tfp);
               std::fflush(tfp);
             }
@@ -6471,7 +6477,7 @@ jobs:
           RETRO_API void retro_get_system_info(retro_system_info* info) {
             std::memset(info, 0, sizeof *info);
             info->library_name = "DSperate";
-            info->library_version = "v4.2.0-leapstergs-unified-v49r3-vr5b3d";
+            info->library_version = "v4.2.0-leapstergs-unified-v49r4-vr5b3d";
             info->valid_extensions = "nds|zip";
             info->need_fullpath = true;
             info->block_extract = true;
@@ -7037,7 +7043,7 @@ jobs:
               if (can_auto_peek) {
                 const bool btm_black = is_ds_fb_all_black(nds->gpu.framebuffer(btm_fb_idx));
                 if (!btm_black) {
-                  if (peek_top_state >= 3u) 
+                  if (peek_top_state >= 3u) std::memset(fb_out, 0, sizeof fb_out);
                   peek_top_state = 0u;
                 } else if (peek_top_state == 0u) {
                   peek_top_state = 1u;
@@ -7045,7 +7051,7 @@ jobs:
                   const bool top_black = is_ds_fb_all_black(nds->gpu.framebuffer(top_fb_idx));
                   const unsigned next_st = top_black ? 2u : 3u;
                   if (next_st != peek_top_state && (next_st == 3u || peek_top_state == 3u))
-                    
+                    std::memset(fb_out, 0, sizeof fb_out);
                   peek_top_state = next_st;
                 }
               }
@@ -7364,16 +7370,16 @@ jobs:
           set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
           TC_EOF
 
-          rm -rf /work/build_step49r3
-          cmake -S /work/dsperate_src -B /work/build_step49r3 -G Ninja \
+          rm -rf /work/build_step49r4
+          cmake -S /work/dsperate_src -B /work/build_step49r4 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
             -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
             -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step49r3.log
+            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step49r4.log
 
-          ninja -C /work/build_step49r3 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step49r3.log
+          ninja -C /work/build_step49r4 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step49r4.log
 
           arm-linux-gnueabi-gcc-8 -std=gnu11 \
             -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
@@ -7693,10 +7699,10 @@ jobs:
             -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
             -o /work/dsperate_libretro.so \
             /tmp/libretro_leapstergs.o \
-            /work/build_step49r3/src/core/libdsperate_core.a \
+            /work/build_step49r4/src/core/libdsperate_core.a \
             /tmp/leap_glibc217_shim.o \
             $VER_SCRIPT -Wl,--disable-new-dtags,-rpath,/opt/vr5_gl/glibc_bridge -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step49r3.log
+            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step49r4.log
 
           {
             echo ""
@@ -7741,16 +7747,16 @@ jobs:
             arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
             echo "--- Stripped Binary Size: ---"
             ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-          } >> /work/dsperate_step49r3_audit.txt
+          } >> /work/dsperate_step49r4_audit.txt
           DOCKER_EOF
 
       - name: Upload LeapsterGS DSperate Unified Step 49 (VR5 Step-B Hardware 3D) Core + Info + Audit Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dsperate_libretro_leapstergs_unified_step49r3_vr5_step_b_3d
+          name: dsperate_libretro_leapstergs_unified_step49r4_vr5_step_b_3d
           path: |
             dsperate_libretro.so
             dsperate_libretro.info
-            dsperate_step49r3_audit.txt
-            build_dsperate_step49r3.log
+            dsperate_step49r4_audit.txt
+            build_dsperate_step49r4.log
