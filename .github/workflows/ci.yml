@@ -1,4 +1,4 @@
-name: Unified Step 49r2 (VR5 Step-B Hardware 3D + Private-Safe TexCache + Clip-Z Fix + LTO Clean) - Build DSperate LeapsterGS Core
+name: Unified Step 49r3 (VR5 Step-B Hardware 3D + Private-Safe TexCache + Clip-Z Fix + LTO Clean) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step49r2-vr5b3d-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step49r3-vr5b3d-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
     steps:
       - name: Clone Upstream DSperate & dsperate-lr
         run: |
-          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step49r2_audit.txt build_dsperate_step49r2.log
+          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step49r3_audit.txt build_dsperate_step49r3.log
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/beebono/DSperate.git dsperate_src
           git clone --depth 1 https://github.com/thwonp/dsperate-lr.git dsperate_lr_src
           {
@@ -24,7 +24,7 @@ jobs:
             git -C dsperate_src log -1 --format="%H (%ci) %s"
             echo -n "thwonp/dsperate-lr: "
             git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-          } > dsperate_step49r2_audit.txt
+          } > dsperate_step49r3_audit.txt
 
       - name: Generate dsperate_libretro.info
         run: |
@@ -40,7 +40,7 @@ jobs:
           database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
           license = "GPLv3+"
           permissions = "dynarec_optional"
-          display_version = "v4.2.0-leapstergs-unified-v49r2-vr5b3d"
+          display_version = "v4.2.0-leapstergs-unified-v49r3-vr5b3d"
           supports_no_game = "false"
           firmware_count = 3
           firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -59,7 +59,7 @@ jobs:
           python3 - << 'PYEOF'
           import os, re
 
-          audit = open("dsperate_step49r2_audit.txt", "a", encoding="utf-8")
+          audit = open("dsperate_step49r3_audit.txt", "a", encoding="utf-8")
           def log_patch(msg):
               print(msg)
               audit.write(msg + "\n")
@@ -321,9 +321,24 @@ jobs:
             if (entries_.empty()) bytes_ = 0u;
           }"""
           tcc_txt = tcc_txt[:m_tcbf.start()] + new_tcbf + tcc_txt[tcbf_close + 1:]
+          tcc_clear_and_vr5 = (
+              "void TextureCache::clear() { "
+              "for (auto& _kv : entries_) { if (_kv.second.vr5_tex_id != 0u) leap_vr5_3d_QueueDeleteTex(_kv.second.vr5_tex_id); } "
+              "entries_.clear(); bytes_ = 0; last_key_ = ~u64{0}; last_entry_ = nullptr; }\n"
+              "u32 TextureCache::leap_vr5_ensure_last_tex(u32 w, u32 h, bool& out_transparent) const {\n"
+              "  const Entry* ent = last_entry_;\n"
+              "  if (!ent || ent->texels.empty()) { out_transparent = false; return 0u; }\n"
+              "  out_transparent = ent->transparent;\n"
+              "  if (ent->vr5_tex_id == 0u || ent->vr5_upload_gen != ent->vr5_decode_gen) {\n"
+              "    ent->vr5_tex_id = leap_vr5_3d_UploadOrUpdateTex(ent->vr5_tex_id, static_cast<unsigned>(w), static_cast<unsigned>(h), ent->transparent, ent->texels.data());\n"
+              "    ent->vr5_upload_gen = ent->vr5_decode_gen;\n"
+              "  }\n"
+              "  return ent->vr5_tex_id;\n"
+              "}"
+          )
           tcc_txt, n_tcc = re.subn(
               r"void\s+TextureCache::clear\s*\(\s*\)\s*\{\s*entries_\.clear\(\)\s*;\s*bytes_\s*=\s*0\s*;\s*\}",
-              "void TextureCache::clear() { for (auto& _kv : entries_) { if (_kv.second.vr5_tex_id != 0u) leap_vr5_3d_QueueDeleteTex(_kv.second.vr5_tex_id); } entries_.clear(); bytes_ = 0; last_key_ = ~u64{0}; last_entry_ = nullptr; }",
+              lambda _: tcc_clear_and_vr5,
               tcc_txt, count=1
           )
           def wrap_outer_entry_returns(fn_body):
@@ -375,30 +390,9 @@ jobs:
               + tcc_txt[_tcag_else_end + 1:]
           )
           assert n_tck == 1 and n_tcc == 1 and n_tcret >= 1 and n_tcf1 == 1 and n_tcdec_cnt == 2, f"tck={n_tck} tcc={n_tcc} tcret={n_tcret} tcf1={n_tcf1} tcdec={n_tcdec_cnt}"
-          tcc_txt += (
-              "\nnamespace ds::gpu {\n"
-              "u32 TextureCache::leap_vr5_ensure_last_tex(u32 w, u32 h, bool& out_transparent) const {\n"
-              "  const Entry* ent = last_entry_;\n"
-              "  if (!ent || ent->texels.empty()) {\n"
-              "    out_transparent = false;\n"
-              "    return 0u;\n"
-              "  }\n"
-              "  out_transparent = ent->transparent;\n"
-              "  if (ent->vr5_tex_id == 0u || ent->vr5_upload_gen != ent->vr5_decode_gen) {\n"
-              "    ent->vr5_tex_id = leap_vr5_3d_UploadOrUpdateTex(\n"
-              "        ent->vr5_tex_id,\n"
-              "        static_cast<unsigned>(w),\n"
-              "        static_cast<unsigned>(h),\n"
-              "        ent->transparent,\n"
-              "        ent->texels.data());\n"
-              "    ent->vr5_upload_gen = ent->vr5_decode_gen;\n"
-              "  }\n"
-              "  return ent->vr5_tex_id;\n"
-              "}\n"
-              "} // namespace ds::gpu\n"
-          )
+
           open(tcc_path, "w", encoding="utf-8").write(tcc_txt)
-          log_patch(f"[V49r2-TexCache] O(1) intrusive doubly-linked LRU + private-safe leap_vr5_ensure_last_tex ({n_tcret} returns hooked)")
+          log_patch(f"[V49r3-TexCache] O(1) intrusive doubly-linked LRU + private-safe leap_vr5_ensure_last_tex ({n_tcret} returns hooked)")
 
           # Cap unused DSi 16MB Main RAM down to 4MB NDS footprint and release zeroed 64KB+ pages via MADV_DONTNEED
           bus_h_path = "dsperate_src/src/core/mem/bus.h"
@@ -3757,7 +3751,7 @@ jobs:
           v_fields = parse_flat_struct_fields(vtx_body)
           p_map = {f[1]: f for f in p_fields}
           v_map = {f[1]: f for f in v_fields}
-          log_patch(f"[V49r2-StructFields] Polygon={[f'{t} {n}[{d}]' if d else f'{t} {n}' for t,n,d in p_fields]} | Vertex={[f'{t} {n}[{d}]' if d else f'{t} {n}' for t,n,d in v_fields]}")
+          log_patch(f"[V49r3-StructFields] Polygon={[f'{t} {n}[{d}]' if d else f'{t} {n}' for t,n,d in p_fields]} | Vertex={[f'{t} {n}[{d}]' if d else f'{t} {n}' for t,n,d in v_fields]}")
 
           poly_verts_f = None
           for ftype, fname, fdim in p_fields:
@@ -3769,14 +3763,134 @@ jobs:
                       poly_verts_f = m_pv.group(1); break
           assert poly_verts_f, f"Polygon verts field not found in {p_fields}"
 
+          def resolve_vertex_lookup_expr():
+              m_rf = re.search(r"\bvoid\s+Renderer3D::render\s*\(\s*const\s+Gpu3D\s*&\s*(\w+)\s*\)\s*\{", r3dc_clean)
+              assert m_rf, "Renderer3D::render not found in render3d.cpp"
+              gpu_arg = m_rf.group(1)
+              rf_body, _ = span_block(r3dc_clean, m_rf.end())
+              m_live = re.search(r"\bu32\s+live\s*=\s*0\s*;", rf_body)
+              pre_live = rf_body[:m_live.start()] if m_live else rf_body
+
+              r3d_members = {}
+              for m_cls in re.finditer(r"\b(?:class|struct)\s+Renderer3D\b[^{;]*\{", r3dh_clean):
+                  b_r3d, _ = span_block(r3dh_clean, m_cls.end())
+                  for ft, fn, fd in parse_flat_struct_fields(b_r3d):
+                      r3d_members[fn] = (ft, fd)
+
+              pre_locals = {}
+              dp, cur_stmt = 0, []
+              for ch in pre_live:
+                  if ch == '{': dp += 1
+                  elif ch == '}': dp -= 1
+                  elif ch == ';' and dp == 0:
+                      st = " ".join("".join(cur_stmt).strip().split())
+                      cur_stmt = []
+                      m_decl = re.match(r"^((?:const\s+)?[A-Za-z_][\w:<>\s*&]*?)\b([A-Za-z_]\w*)\s*=\s*(.+)$", st)
+                      if m_decl and not st.startswith(("if ", "for ", "while ", "return ")):
+                          pre_locals[m_decl.group(2)] = (m_decl.group(1).strip(), m_decl.group(3).strip())
+                      continue
+                  if dp == 0:
+                      cur_stmt.append(ch)
+
+              def is_in_scope(expr):
+                  e = expr.strip()
+                  while e.startswith("(") and e.endswith(")"):
+                      e = e[1:-1].strip()
+                  m_rt = re.match(r"^([A-Za-z_]\w*)", e)
+                  if not m_rt:
+                      return False
+                  rn = m_rt.group(1)
+                  if rn in ("p", "poly", "polys", "e", "sh", "ls", "sb"):
+                      return False
+                  if rn in pre_locals or rn == gpu_arg:
+                      return True
+                  if rn in r3d_members:
+                      if "*" in r3d_members[rn][0]:
+                          asg_pre  = re.search(rf"\b{re.escape(rn)}\s*=", pre_live)
+                          asg_post = re.search(rf"\b{re.escape(rn)}\s*=", rf_body[len(pre_live):])
+                          if asg_post and not asg_pre:
+                              return False
+                      return True
+                  return False
+
+              # 1. Trace actual rasterizer vertex lookups in render3d.cpp (direct, multi-chain e.p->vtx, pointer +, 2-step vi, vlcur/vrcur)
+              cands = []
+              for m in re.finditer(rf"([A-Za-z_][\w.>\-()]*)\s*\[\s*[^;\[\]]*?(?:\.|->){re.escape(poly_verts_f)}\s*\[", r3dc_clean):
+                  cands.append(m.group(1))
+              for m in re.finditer(rf"([A-Za-z_][\w.>\-()]*)\s*\+\s*[^;+]*?(?:\.|->){re.escape(poly_verts_f)}\s*\[", r3dc_clean):
+                  cands.append(m.group(1))
+              for m_idx in re.finditer(rf"\b([A-Za-z_]\w*)\s*=\s*[^;]*?(?:\.|->){re.escape(poly_verts_f)}\s*\[[^;]*;", r3dc_clean):
+                  iv = m_idx.group(1)
+                  win = r3dc_clean[m_idx.end():m_idx.end() + 450]
+                  for m2 in re.finditer(rf"([A-Za-z_][\w.>\-()]*)\s*(?:\[\s*{re.escape(iv)}\b|\+\s*{re.escape(iv)}\b)", win):
+                      cands.append(m2.group(1))
+              for m in re.finditer(r"\b(?:vlcur|vrcur|vlnext|vrnext)\s*=\s*&?\s*([A-Za-z_][\w.>\-()]*)\s*(?:\[|\+)", r3dc_clean):
+                  cands.append(m.group(1))
+              for m in re.finditer(r"\bconst\s+(?:\w+::)*Vertex\s*[*&]+\s*(?:const\s+)?\w+\s*=\s*&?\s*([A-Za-z_][\w.>\-()]*)\s*(?:\[|\+)", r3dc_clean):
+                  cands.append(m.group(1))
+
+              for c in cands:
+                  if is_in_scope(c):
+                      return f"leap_vr5_vref(({c})[p.{poly_verts_f}[_vi]])", None
+                  if re.match(r"^[A-Za-z_]\w*$", c):
+                      for m_asg in re.finditer(rf"\b{re.escape(c)}\s*=\s*([^;]+);", rf_body):
+                          rhs = m_asg.group(1).strip()
+                          if is_in_scope(rhs):
+                              return f"leap_vr5_vref(({rhs})[p.{poly_verts_f}[_vi]])", None
+                      if c in r3d_members:
+                          return f"leap_vr5_vref({c}[p.{poly_verts_f}[_vi]])", c
+
+              # 2. Top-level `Vertex*` local in Renderer3D::render before `u32 live = 0;`
+              for vname, (vtype, _) in pre_locals.items():
+                  if re.search(r"\bVertex\b", vtype):
+                      return f"leap_vr5_vref({vname}[p.{poly_verts_f}[_vi]])", None
+
+              # 3. Member of `class Renderer3D` in render3d.h whose type mentions `Vertex`
+              for mname, (mtype, _) in r3d_members.items():
+                  if re.search(r"\bVertex\b", mtype):
+                      if is_in_scope(mname):
+                          return f"leap_vr5_vref({mname}[p.{poly_verts_f}[_vi]])", None
+                      m_asg = re.search(rf"\b{re.escape(mname)}\s*=\s*([^;]+);", rf_body)
+                      if m_asg and is_in_scope(m_asg.group(1)):
+                          return f"leap_vr5_vref(({m_asg.group(1).strip()})[p.{poly_verts_f}[_vi]])", None
+                      return f"leap_vr5_vref({mname}[p.{poly_verts_f}[_vi]])", mname
+
+              # 4. Field on `*rs_` struct (RenderState / snapshot struct containing `dispcnt`) in gpu3d.h / render3d.h
+              if "rs_" in r3d_members or re.search(r"\brs_->", r3dc_clean):
+                  rs_type_raw = r3d_members.get("rs_", ("", None))[0]
+                  rs_tname = re.sub(r"\bconst\b|[*&\s]|(?:\w+::)", "", rs_type_raw)
+                  for src_h in (g3dh_clean, r3dh_clean):
+                      for ms in re.finditer(r"\b(?:struct|class)\s+(\w+)\b[^{;]*\{", src_h):
+                          sb, _ = span_block(src_h, ms.end())
+                          if (rs_tname and ms.group(1) == rs_tname) or ("dispcnt" in sb and ("toon" in sb or "poly" in sb.lower() or "vert" in sb.lower() or "vtx" in sb.lower())):
+                              for ft, fn, _ in parse_flat_struct_fields(sb):
+                                  if re.search(r"\bVertex\b", ft):
+                                      need_adv = None if is_in_scope("rs_") else "rs_"
+                                      return f"leap_vr5_vref(rs_->{fn}[p.{poly_verts_f}[_vi]])", need_adv
+
+              # 5. Public method or field on `class Gpu3D` in gpu3d.h returning `Vertex`
+              for m_g3d in re.finditer(r"\b(?:class|struct)\s+Gpu3D\b[^{;]*\{", g3dh_clean):
+                  b_g3d, _ = span_block(g3dh_clean, m_g3d.end())
+                  for m_mth in re.finditer(r"\bconst\s+(?:\w+::)*Vertex\s*\*\s*(\w+)\s*\(\s*\)\s*const\b", b_g3d):
+                      return f"leap_vr5_vref({gpu_arg}.{m_mth.group(1)}()[p.{poly_verts_f}[_vi]])", None
+                  for m_mth in re.finditer(r"\bauto\s+(\w+)\s*\(\s*\)\s*const[^{;]*?->\s*const\s+(?:\w+::)*Vertex\s*\*", b_g3d):
+                      return f"leap_vr5_vref({gpu_arg}.{m_mth.group(1)}()[p.{poly_verts_f}[_vi]])", None
+                  for m_mth in re.finditer(r"\b(?:std::span<\s*const\s+(?:\w+::)*Vertex\s*>|const\s+std::(?:array|vector)<\s*(?:\w+::)*Vertex\b[^>]*>&?)\s+(\w+)\s*\(\s*\)\s*const\b", b_g3d):
+                      return f"leap_vr5_vref({gpu_arg}.{m_mth.group(1)}()[p.{poly_verts_f}[_vi]])", None
+                  for m_mth in re.finditer(r"\bconst\s+(?:\w+::)*Vertex\s*&\s*(\w+)\s*\(\s*(?:u16|u32|size_t|unsigned|int)\b[^)]*\)\s*const\b", b_g3d):
+                      return f"leap_vr5_vref({gpu_arg}.{m_mth.group(1)}(p.{poly_verts_f}[_vi]))", None
+                  for m_mth in re.finditer(r"\bauto\s+(\w+)\s*\(\s*(?:u16|u32|size_t|unsigned|int)\b[^)]*\)\s*const[^{;]*?->\s*const\s+(?:\w+::)*Vertex\s*&", b_g3d):
+                      return f"leap_vr5_vref({gpu_arg}.{m_mth.group(1)}(p.{poly_verts_f}[_vi]))", None
+
+              raise AssertionError(f"Could not resolve Vertex table for p.{poly_verts_f}! r3d_members={r3d_members} pre_locals={pre_locals} cands={cands}")
+
           vtx_ftype = p_map[poly_verts_f][0]
           vtx_is_idx = (not ("*" in vtx_ftype or "Vert" in vtx_ftype or "vert" in vtx_ftype))
+          vtx_advance_member = None
           if not vtx_is_idx:
               vtx_elem_expr = f"leap_vr5_vref(p.{poly_verts_f}[_vi])"
           else:
-              m_vtbl = re.search(rf"([A-Za-z_][\w.>\-]*)\s*\[\s*(?:\w+(?:->|\.))?{re.escape(poly_verts_f)}\s*\[", r3dc_clean)
-              assert m_vtbl, f"Index vertex table for p.{poly_verts_f} ({vtx_ftype}) not found in render3d.cpp"
-              vtx_elem_expr = f"leap_vr5_vref({m_vtbl.group(1)}[p.{poly_verts_f}[_vi]])"
+              vtx_elem_expr, vtx_advance_member = resolve_vertex_lookup_expr()
 
           poly_nverts_f = None
           for cand in ("nverts", "count", "num_verts", "nvert", "size", "nv", "len", "verts_n"):
@@ -3863,18 +3977,27 @@ jobs:
                   f"                  }}"
               )
 
+          poly_skip_cond = "p.degenerate"
+          if "shadow_mask" in p_map and p_map["shadow_mask"][2] is None:
+              poly_skip_cond += " || p.shadow_mask"
+          if "shadow" in p_map and p_map["shadow"][2] is None:
+              poly_skip_cond += " || p.shadow"
+
           vx_base = vx_e.split(".")[1].split("[")[0]
           vy_base = vy_e.split(".")[1].split("[")[0]
           m_xs = re.search(rf"(?:->|\.)\s*{re.escape(vx_base)}(?:\[0\])?\s*>>\s*(\d+)", r3dc_clean)
           m_ys = re.search(rf"(?:->|\.)\s*{re.escape(vy_base)}(?:\[1\])?\s*>>\s*(\d+)", r3dc_clean)
           x_sh = int(m_xs.group(1)) if m_xs else 0
           y_sh = int(m_ys.group(1)) if m_ys else 0
-          log_patch(f"[V49r2-VR5-StepB-Schema] Polygon(n={poly_nverts_f}, v={poly_verts_f}[{vtx_ftype}], attr={poly_attr_f}) Vertex(x={vx_e}>>{x_sh}, y={vy_e}>>{y_sh}, z={z_mode_tag}, w={vw_e})")
+          log_patch(f"[V49r3-VR5-StepB-Schema] Polygon(n={poly_nverts_f}, v={poly_verts_f}[{vtx_ftype}]->{vtx_elem_expr}, attr={poly_attr_f}) Vertex(x={vx_e}>>{x_sh}, y={vy_e}>>{y_sh}, z={z_mode_tag}, w={vw_e})")
 
           vr5_r3d_decls = """
           #include <cstdint>
           #include <type_traits>
           #include <vector>
+          #ifndef LEAP_HIDDEN
+          #define LEAP_HIDDEN __attribute__((visibility("hidden")))
+          #endif
           struct LeapVr5Vtx {
             int16_t x, y, z, w;
             uint8_t r, g, b, a;
@@ -3906,6 +4029,11 @@ jobs:
             if constexpr (std::is_pointer_v<std::decay_t<TV>>) return *v;
             else return v;
           }
+          template <typename TDst>
+          static inline uint32_t* leap_vr5_dst_ptr(TDst& d) noexcept {
+            if constexpr (std::is_pointer_v<std::decay_t<TDst>>) return reinterpret_cast<uint32_t*>(d);
+            else return reinterpret_cast<uint32_t*>(&d[0]);
+          }
           """
           r3d_txt = vr5_r3d_decls + "\n" + r3d_txt
 
@@ -3914,7 +4042,7 @@ jobs:
           _, r3d_close_cur = span_block(r3d_txt, m_r3d_cur.end())
 
           m_vr5_anchor = re.search(r"(u32\s+live\s*=\s*0\s*;\s*u64\s+_prev_tkey\s*=\s*~u64\{0\}\s*;)", r3d_txt)
-          assert m_vr5_anchor, "V49r2 anchor in Renderer3D::render not found"
+          assert m_vr5_anchor, "V49r3 anchor in Renderer3D::render not found"
           hook_pos = m_vr5_anchor.start()
           assert m_r3d_cur.end() < hook_pos < r3d_close_cur, "u32 live = 0 anchor is outside Renderer3D::render!"
 
@@ -3945,6 +4073,8 @@ jobs:
               hook_pos = advance_past_top_level_init(r3d_txt, m_r3d_cur.end(), hook_pos, r"\bout_dst_\s*=")
           if not re.search(r"\btoon6_\s*\[", pre_slice):
               hook_pos = advance_past_top_level_init(r3d_txt, m_r3d_cur.end(), hook_pos, r"\btoon6_\s*\[")
+          if vtx_advance_member and not re.search(rf"\b{re.escape(vtx_advance_member)}\s*=", r3d_txt[m_r3d_cur.end():hook_pos]):
+              hook_pos = advance_past_top_level_init(r3d_txt, m_r3d_cur.end(), hook_pos, rf"\b{re.escape(vtx_advance_member)}\s*=")
 
           epilogue_pos = None
           for m_ro in re.finditer(r"\brendered_once_\s*=\s*true\s*;", r3d_txt[hook_pos:r3d_close_cur]):
@@ -3959,9 +4089,10 @@ jobs:
           finish_stmt = "_vr5_hw_done = true;" if epilogue_pos is not None else "rendered_once_ = true; return;"
 
           vr5_hook_block = f"""
-            // === V49r2 Step-B: Nexell VR5 Offscreen Hardware 3D Rasterizer (256x192 FBO_3D) ===
+            // === V49r3 Step-B: Nexell VR5 Offscreen Hardware 3D Rasterizer (256x192 FBO_3D) ===
             bool _vr5_hw_done = false;
-            if (out_dst_ != nullptr && leap_vr5_3d_WantHw() && (dispcnt_ & 0x4000u) == 0u) {{
+            uint32_t* const _vr5_out_dst = leap_vr5_dst_ptr(out_dst_);
+            if (_vr5_out_dst != nullptr && leap_vr5_3d_WantHw() && (dispcnt_ & 0x4000u) == 0u) {{
               clear_line(0);
               const u32 _cc6665 = color_[row_of(0) + 1];
               const u32 _cd24   = static_cast<u32>(depth_[row_of(0) + 1]) & 0xFFFFFFu;
@@ -3982,7 +4113,7 @@ jobs:
 
               for (u32 _pi = 0; _pi < npoly; ++_pi) {{
                 const Polygon& p = *polys[_pi];
-                if (p.degenerate) continue;
+                if ({poly_skip_cond}) continue;
                 const u32 _nv = static_cast<u32>(p.{poly_nverts_f});
                 if (_nv < 3u) continue;
 
@@ -4169,7 +4300,7 @@ jobs:
               _sdesc.clear_depth_24   = _cd24;
               _sdesc.y_skip_mode      = g_leap_3d_y_mode;
 
-              if (leap_vr5_3d_RenderScene(&_sdesc, out_dst_)) {{
+              if (leap_vr5_3d_RenderScene(&_sdesc, _vr5_out_dst)) {{
                 for (u32 _ly = 0; _ly < 192u; ++_ly) line_touched_[_ly] = true;
                 {finish_stmt}
               }}
@@ -4189,7 +4320,7 @@ jobs:
               r3d_txt = r3d_txt[:hook_pos] + vr5_hook_block + "\n  " + r3d_txt[hook_pos:]
 
           open(r3d_path, "w", encoding="utf-8").write(r3d_txt)
-          log_patch(f"[V49r2-VR5-StepB-Render3D] Injected VR5 Offscreen 256x192 Hardware 3D Rasterizer (epilogue_preserved={epilogue_pos is not None})")
+          log_patch(f"[V49r3-VR5-StepB-Render3D] Injected VR5 Offscreen 256x192 Hardware 3D Rasterizer (epilogue_preserved={epilogue_pos is not None})")
 
 
           # 8. Scheduler: Fractional M/32 ARM9 + 50%/25% ARM7 Debt Coalescer + PXI Yield Coalescing:
@@ -6270,7 +6401,7 @@ jobs:
             if (!telemetry_on || tfp) return;
             tfp = std::fopen("/tmp/dsperate_telemetry.log", "w");
             if (tfp) {
-              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 49r2 (VR5 Step-B Offscreen Hardware 3D @ 256x192 + VMEM TexCache + 5.5MB JIT Arena) ===\n", tfp);
+              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 49r3 (VR5 Step-B Offscreen Hardware 3D @ 256x192 + VMEM TexCache + 5.5MB JIT Arena) ===\n", tfp);
               std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:vb:gp:rb|p:d) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n", tfp);
               std::fflush(tfp);
             }
@@ -6340,7 +6471,7 @@ jobs:
           RETRO_API void retro_get_system_info(retro_system_info* info) {
             std::memset(info, 0, sizeof *info);
             info->library_name = "DSperate";
-            info->library_version = "v4.2.0-leapstergs-unified-v49r2-vr5b3d";
+            info->library_version = "v4.2.0-leapstergs-unified-v49r3-vr5b3d";
             info->valid_extensions = "nds|zip";
             info->need_fullpath = true;
             info->block_extract = true;
@@ -7233,16 +7364,16 @@ jobs:
           set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
           TC_EOF
 
-          rm -rf /work/build_step49r2
-          cmake -S /work/dsperate_src -B /work/build_step49r2 -G Ninja \
+          rm -rf /work/build_step49r3
+          cmake -S /work/dsperate_src -B /work/build_step49r3 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
             -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
             -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step49r2.log
+            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step49r3.log
 
-          ninja -C /work/build_step49r2 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step49r2.log
+          ninja -C /work/build_step49r3 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step49r3.log
 
           arm-linux-gnueabi-gcc-8 -std=gnu11 \
             -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
@@ -7562,10 +7693,10 @@ jobs:
             -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
             -o /work/dsperate_libretro.so \
             /tmp/libretro_leapstergs.o \
-            /work/build_step49r2/src/core/libdsperate_core.a \
+            /work/build_step49r3/src/core/libdsperate_core.a \
             /tmp/leap_glibc217_shim.o \
             $VER_SCRIPT -Wl,--disable-new-dtags,-rpath,/opt/vr5_gl/glibc_bridge -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step49r2.log
+            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step49r3.log
 
           {
             echo ""
@@ -7610,16 +7741,16 @@ jobs:
             arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
             echo "--- Stripped Binary Size: ---"
             ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-          } >> /work/dsperate_step49r2_audit.txt
+          } >> /work/dsperate_step49r3_audit.txt
           DOCKER_EOF
 
       - name: Upload LeapsterGS DSperate Unified Step 49 (VR5 Step-B Hardware 3D) Core + Info + Audit Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dsperate_libretro_leapstergs_unified_step49r2_vr5_step_b_3d
+          name: dsperate_libretro_leapstergs_unified_step49r3_vr5_step_b_3d
           path: |
             dsperate_libretro.so
             dsperate_libretro.info
-            dsperate_step49r2_audit.txt
-            build_dsperate_step49r2.log
+            dsperate_step49r3_audit.txt
+            build_dsperate_step49r3.log
