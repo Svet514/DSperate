@@ -1,4 +1,4 @@
-name: Unified Step 48 (VR5 Direct-Scanout + 11MB RAM Trim + Persistent Shader Cache) - Build DSperate LeapsterGS Core
+name: Unified Step 49 (VR5 Step-B Hardware 3D Rasterizer + VMEM TexCache + 5.5MB JIT Arena) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step48-vr5fb1-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step49-vr5b3d-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
     steps:
       - name: Clone Upstream DSperate & dsperate-lr
         run: |
-          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step48_audit.txt build_dsperate_step48.log
+          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step49_audit.txt build_dsperate_step49.log
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/beebono/DSperate.git dsperate_src
           git clone --depth 1 https://github.com/thwonp/dsperate-lr.git dsperate_lr_src
           {
@@ -24,7 +24,7 @@ jobs:
             git -C dsperate_src log -1 --format="%H (%ci) %s"
             echo -n "thwonp/dsperate-lr: "
             git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-          } > dsperate_step48_audit.txt
+          } > dsperate_step49_audit.txt
 
       - name: Generate dsperate_libretro.info
         run: |
@@ -40,7 +40,7 @@ jobs:
           database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
           license = "GPLv3+"
           permissions = "dynarec_optional"
-          display_version = "v4.2.0-leapstergs-unified-v48-vr5fb1"
+          display_version = "v4.2.0-leapstergs-unified-v49-vr5b3d"
           supports_no_game = "false"
           firmware_count = 3
           firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -54,12 +54,12 @@ jobs:
           firmware2_opt = "true"
           INFO_EOF
 
-      - name: Patch DSperate Core (Unified Step 48 VR5 Direct-Scanout fb1 + 11MB RAM Trim + Native Shader Cache + Menu Watchdog)
+      - name: Patch DSperate Core (Unified Step 49 VR5 Step-B Hardware 3D + VMEM TexCache + 5.5MB JIT Arena + Persistent Shader Cache)
         run: |
           python3 - << 'PYEOF'
           import os, re
 
-          audit = open("dsperate_step48_audit.txt", "a", encoding="utf-8")
+          audit = open("dsperate_step49_audit.txt", "a", encoding="utf-8")
           def log_patch(msg):
               print(msg)
               audit.write(msg + "\n")
@@ -72,7 +72,7 @@ jobs:
                   p += 1
               return txt[open_brace_end:p - 1], p - 1
 
-          audit.write("\n=== UNIFIED STEP 48 LEAPSTERGS CORE PATCHES (VR5 DIRECT-SCANOUT FB1 + 11MB RAM TRIM + PERSISTENT SHADER CACHE + FB0 MENU WATCHDOG) ===\n")
+          audit.write("\n=== UNIFIED STEP 49 LEAPSTERGS CORE PATCHES (VR5 STEP-B HARDWARE 3D RASTERIZER @ 256x192 + VMEM TEXCACHE + 5.5MB JIT ARENA) ===\n")
 
           # 1. CMake toolchain & GCC-8 flag cleanups:
           #    Why: LeapsterGS runs an ARMv7 Cortex-A9 + VFPv3-D16 (no NEON) under softfp ABI and GLIBC 2.17.
@@ -231,7 +231,10 @@ jobs:
               "      LruNode& operator=(LruNode&&) noexcept { return *this; }\n"
               "      void unlink() noexcept { prev->next = next; next->prev = prev; prev = next = this; }\n"
               "      ~LruNode() noexcept { unlink(); }\n"
-              "    } lru_{};\n  "
+              "    } lru_{};\n"
+              "    mutable u32 vr5_tex_id = 0;\n"
+              "    mutable u32 vr5_decode_gen = 1;\n"
+              "    mutable u32 vr5_upload_gen = 0;\n  "
           )
           m_tce = re.search(r"\bstruct\s+Entry\s*\{", tc_new)
           assert m_tce, "struct Entry not found in texcache.h"
@@ -265,11 +268,18 @@ jobs:
               "  \\1"
           )
           tc_new, n_tcm = re.subn(r"(std::unordered_map<u64,\s*Entry>\s+entries_;)", lru_methods_def, tc_new, count=1)
+          tc_new, n_tcle = re.subn(r"(Ref\s+lookup_ref\s*\([^)]*\)\s*;)", r"\1\n  const Entry* leap_last_entry() const noexcept { return last_entry_; }", tc_new, count=1)
+          if n_tcle == 0:
+              tc_new, n_tcle = re.subn(r"(\bpublic\s*:)", r"\1\n  const Entry* leap_last_entry() const noexcept { return last_entry_; }", tc_new, count=1)
+          assert n_tcle == 1
           assert n_tc == 1 and n_tce == 1 and n_tcm == 1
           open(tc_path, "w", encoding="utf-8").write(tc_new)
 
           tcc_path = "dsperate_src/src/core/gpu/texcache.cpp"
-          tcc_txt = '#include <malloc.h>\nextern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_tex_decodes;\n' + open(tcc_path, "r", encoding="utf-8").read()
+          tcc_txt = ('#include <malloc.h>\n'
+                     'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_tex_decodes;\n'
+                     'extern "C" __attribute__((visibility("hidden"))) void leap_vr5_3d_QueueDeleteTex(unsigned tex_id);\n')
+          tcc_txt = tcc_txt + open(tcc_path, "r", encoding="utf-8").read()
           tcc_txt, n_tck = re.subn(
               r"u32\s+lw\s*=\s*0\s*,\s*lh\s*=\s*0\s*;\s*while\s*\(\s*\(8u\s*<<\s*lw\)\s*<\s*width\s*\)\s*\+\+lw\s*;\s*while\s*\(\s*\(8u\s*<<\s*lh\)\s*<\s*height\s*\)\s*\+\+lh\s*;",
               "const u32 lw = (width > 8u) ? static_cast<u32>(__builtin_ctz(width) - 3) : 0u, lh = (height > 8u) ? static_cast<u32>(__builtin_ctz(height) - 3) : 0u;",
@@ -293,6 +303,7 @@ jobs:
               const u64 vk = victim->lru_.key;
               const size_t eb = victim->texels.size() * 4u + victim->copy.size();
               bytes_ = (bytes_ > eb) ? (bytes_ - eb) : 0u;
+              if (victim->vr5_tex_id != 0u) { leap_vr5_3d_QueueDeleteTex(victim->vr5_tex_id); victim->vr5_tex_id = 0u; }
               victim->lru_.unlink();
               entries_.erase(vk);
               ++evicted;
@@ -302,7 +313,7 @@ jobs:
           tcc_txt = tcc_txt[:m_tcbf.start()] + new_tcbf + tcc_txt[tcbf_close + 1:]
           tcc_txt, n_tcc = re.subn(
               r"void\s+TextureCache::clear\s*\(\s*\)\s*\{\s*entries_\.clear\(\)\s*;\s*bytes_\s*=\s*0\s*;\s*\}",
-              "void TextureCache::clear() { entries_.clear(); bytes_ = 0; last_key_ = ~u64{0}; last_entry_ = nullptr; }",
+              "void TextureCache::clear() { for (auto& _kv : entries_) { if (_kv.second.vr5_tex_id != 0u) leap_vr5_3d_QueueDeleteTex(_kv.second.vr5_tex_id); } entries_.clear(); bytes_ = 0; last_key_ = ~u64{0}; last_entry_ = nullptr; }",
               tcc_txt, count=1
           )
           def wrap_outer_entry_returns(fn_body):
@@ -350,12 +361,12 @@ jobs:
           _, _tcag_else_end = span_block(tcc_txt, _tcag_if_end + 1 + m_tcag_else.end())
           tcc_txt = (
               tcc_txt[:m_tcag.start()]
-              + "e.alpha_grid = 0; e.transparent = (e.fmt == 1 || e.fmt == 6 || e.fmt == 5 || e.fmt == 7 || (e.fmt >= 2 && e.fmt <= 4 && e.alpha0 == 0)); e.grid31 = ~u64{0}; e.grid_part = 0;"
+              + "e.alpha_grid = 0; e.transparent = (e.fmt == 1 || e.fmt == 6 || e.fmt == 5 || e.fmt == 7 || (e.fmt >= 2 && e.fmt <= 4 && e.alpha0 == 0)); e.grid31 = ~u64{0}; e.grid_part = 0; ++e.vr5_decode_gen;"
               + tcc_txt[_tcag_else_end + 1:]
           )
           assert n_tck == 1 and n_tcc == 1 and n_tcret >= 1 and n_tcf1 == 1 and n_tcdec_cnt == 2, f"tck={n_tck} tcc={n_tcc} tcret={n_tcret} tcf1={n_tcf1} tcdec={n_tcdec_cnt}"
           open(tcc_path, "w", encoding="utf-8").write(tcc_txt)
-          log_patch(f"[V48-TexCache] O(1) intrusive doubly-linked LRU (2.0MB cap / 1.75MB target, {n_tcret} returns hooked) + zero mid-game malloc_trim")
+          log_patch(f"[V49-TexCache] O(1) intrusive doubly-linked LRU (2.0MB cap / 1.75MB target, {n_tcret} returns hooked) + zero mid-game malloc_trim")
 
           # Cap unused DSi 16MB Main RAM down to 4MB NDS footprint and release zeroed 64KB+ pages via MADV_DONTNEED
           bus_h_path = "dsperate_src/src/core/mem/bus.h"
@@ -3642,6 +3653,402 @@ jobs:
           open(r3d_path, "w", encoding="utf-8").write(r3d_txt)
           log_patch("[V45-Render3D] Recip LUTs + V44 hoisted resolve_span (-16% r3_ms) + poly_texels key cache")
 
+          # 7c. VR5 Step-B Offscreen Hardware 3D Rasterizer Hook in render3d.cpp:
+          #     Why: Offloads 256x192 polygon rasterization (r3_ms = 226..379 ms/s in Theme Park) onto the 200 MHz
+          #          Nexell VR5 GLES2 GPU using 16-byte compact VBOs, VMEM-resident textures, and VFP-64B Morton readback.
+          def strip_cpp_comments(s):
+              s = re.sub(r"//[^\n]*", "", s)
+              s = re.sub(r"/\*.*?\*/", "", s, flags=re.S)
+              return s
+
+          def parse_flat_struct_fields(body):
+              fields = []
+              out, d = [], 0
+              for ch in body:
+                  if ch == '{':
+                      d += 1
+                      if d == 1: out.append(";")
+                  elif ch == '}':
+                      d -= 1
+                  elif d == 0:
+                      out.append(ch)
+              for stmt in "".join(out).split(";"):
+                  s = " ".join(stmt.strip().split())
+                  if not s or "(" in s or s.startswith(("using ", "typedef ", "static ", "constexpr ", "enum ", "friend ")):
+                      continue
+                  parts, cur, dp = [], [], 0
+                  for ch in s + ",":
+                      if ch in "<[": dp += 1; cur.append(ch)
+                      elif ch in ">]": dp -= 1; cur.append(ch)
+                      elif ch == "," and dp == 0:
+                          parts.append("".join(cur).strip()); cur = []
+                      else:
+                          cur.append(ch)
+                  if not parts or not parts[0]:
+                      continue
+                  first = parts[0].split("=", 1)[0].strip()
+                  m0 = re.match(r"^((?:const\s+)?[A-Za-z_][\w:<>\s]*?[\s*&]+?)([*&]*\s*[A-Za-z_]\w*(?:\s*\[[^\]]+\])?)$", first)
+                  if not m0:
+                      continue
+                  btype = m0.group(1).strip()
+                  decls = [m0.group(2).strip()] + [p.split("=", 1)[0].strip() for p in parts[1:] if p.strip()]
+                  for dc in decls:
+                      mf = re.match(r"^([*&]*)\s*([A-Za-z_]\w*)\s*(?:\[([^\]]+)\])?$", dc)
+                      if mf:
+                          fields.append((btype + mf.group(1), mf.group(2), mf.group(3)))
+              return fields
+
+          g3dh_clean = strip_cpp_comments(open("dsperate_src/src/core/gpu/gpu3d.h", "r", encoding="utf-8").read())
+          r3dh_clean = strip_cpp_comments(open("dsperate_src/src/core/gpu/render3d.h", "r", encoding="utf-8").read())
+          r3dc_clean = strip_cpp_comments(r3d_raw)
+
+          poly_body = ""
+          for src_h in (g3dh_clean, r3dh_clean):
+              for mp in re.finditer(r"\bstruct\s+Polygon\b[^{;]*\{", src_h):
+                  b, _ = span_block(src_h, mp.end())
+                  if "texparam" in b and "degenerate" in b:
+                      poly_body = b; break
+              if poly_body: break
+          assert poly_body, "struct Polygon not found in gpu3d.h/render3d.h"
+
+          vtx_body = ""
+          for src_h in (g3dh_clean, r3dh_clean):
+              for mv in re.finditer(r"\bstruct\s+\w*Vert\w*\b[^{;]*\{", src_h):
+                  b, _ = span_block(src_h, mv.end())
+                  if "fcol" in b and "tex" in b:
+                      vtx_body = b; break
+              if vtx_body: break
+          assert vtx_body, "struct Vertex not found in gpu3d.h/render3d.h"
+
+          p_fields = parse_flat_struct_fields(poly_body)
+          v_fields = parse_flat_struct_fields(vtx_body)
+          p_map = {f[1]: f for f in p_fields}
+          v_map = {f[1]: f for f in v_fields}
+
+          poly_verts_f = None
+          for ftype, fname, fdim in p_fields:
+              if (fdim is not None or "std::array" in ftype) and any(k in fname.lower() or "vert" in ftype.lower() for k in ("vert", "vtx", "v")):
+                  poly_verts_f = fname; break
+          if not poly_verts_f:
+              for m_pv in re.finditer(r"\bp\.([A-Za-z_]\w*)\s*\[", r3dc_clean):
+                  if m_pv.group(1) in p_map:
+                      poly_verts_f = m_pv.group(1); break
+          assert poly_verts_f, f"Polygon verts field not found in {p_fields}"
+
+          poly_nverts_f = None
+          for cand in ("nverts", "count", "num_verts", "nvert", "size", "nv", "len", "verts_n"):
+              if cand in p_map and p_map[cand][2] is None and "array" not in p_map[cand][0]:
+                  poly_nverts_f = cand; break
+          if not poly_nverts_f:
+              for ftype, fname, fdim in p_fields:
+                  if fdim is None and fname not in ("degenerate", "texparam", "texpal", "ytop", "ybot", "attr", "polyattr", "id", "translucent", "wshift", "wbits"):
+                      if any(k in fname.lower() for k in ("vert", "cnt", "count", "num", "n")):
+                          poly_nverts_f = fname; break
+          assert poly_nverts_f, f"Polygon nverts field not found in {p_fields}"
+
+          poly_attr_f = None
+          for cand in ("attr", "polyattr", "poly_attr", "attributes"):
+              if cand in p_map:
+                  poly_attr_f = cand; break
+          assert poly_attr_f, f"Polygon attr field not found in {p_fields}"
+
+          vlcur_refs = set(re.findall(r"\bvlcur->([A-Za-z_]\w*)", r3dc_clean))
+          def pick_vtx_expr(scalars, arrs):
+              for c in scalars:
+                  if c in v_map and v_map[c][2] is None and c in vlcur_refs:
+                      return f"_vr.{c}"
+              for an, idx in arrs:
+                  if an in v_map and v_map[an][2] is not None and an in vlcur_refs:
+                      return f"_vr.{an}[{idx}]"
+              for c in scalars:
+                  if c in v_map and v_map[c][2] is None:
+                      return f"_vr.{c}"
+              for an, idx in arrs:
+                  if an in v_map and v_map[an][2] is not None:
+                      return f"_vr.{an}[{idx}]"
+              return None
+
+          vx_e = pick_vtx_expr(("sx", "screen_x", "x"), [("s", 0), ("screen", 0), ("pos", 0), ("p", 0)])
+          vy_e = pick_vtx_expr(("sy", "screen_y", "y"), [("s", 1), ("screen", 1), ("pos", 1), ("p", 1)])
+          vz_e = pick_vtx_expr(("sz", "depth", "z"),    [("s", 2), ("pos", 2), ("p", 2)])
+          vw_e = pick_vtx_expr(("sw", "w"),             [("s", 3), ("pos", 3), ("p", 3)])
+          assert vx_e and vy_e and vz_e and vw_e, f"Vertex coord fields missing in {v_fields} (vlcur={vlcur_refs})"
+
+          vx_base = vx_e.split(".")[1].split("[")[0]
+          vy_base = vy_e.split(".")[1].split("[")[0]
+          m_xs = re.search(rf"\bvlcur->{re.escape(vx_base)}(?:\[0\])?\s*>>\s*(\d+)", r3dc_clean)
+          m_ys = re.search(rf"\bvlcur->{re.escape(vy_base)}(?:\[1\])?\s*>>\s*(\d+)", r3dc_clean)
+          x_sh = int(m_xs.group(1)) if m_xs else 0
+          y_sh = int(m_ys.group(1)) if m_ys else 0
+          log_patch(f"[V49-VR5-StepB-Schema] Polygon(n={poly_nverts_f}, v={poly_verts_f}, attr={poly_attr_f}) Vertex(x={vx_e}>>{x_sh}, y={vy_e}>>{y_sh}, z={vz_e}, w={vw_e})")
+
+          vr5_r3d_decls = """
+          #include <type_traits>
+          #include <vector>
+          struct LeapVr5Vtx {
+            int16_t x, y, z, w;
+            uint8_t r, g, b, a;
+            int16_t u, v;
+          };
+          struct LeapVr5Batch {
+            uint32_t first_vert;
+            uint32_t vert_count;
+            uint32_t tex_id;
+            uint8_t  prog_kind;   // 0=gouraud, 1=tex_opaque, 2=tex_alpha, 3=tex_decal
+            uint8_t  wrap_s;      // 0=clamp, 1=repeat, 2=mirror
+            uint8_t  wrap_t;      // 0=clamp, 1=repeat, 2=mirror
+            uint8_t  state_flags; // bit0=blend, bit1=depth_write, bit2=depth_lequal
+          };
+          struct LeapVr5SceneDesc {
+            const LeapVr5Vtx*   verts;
+            uint32_t            num_verts;
+            const LeapVr5Batch* batches;
+            uint32_t            num_batches;
+            uint32_t            num_polys;
+            uint32_t            clear_color_6665;
+            uint32_t            clear_depth_24;
+            uint32_t            y_skip_mode;
+          };
+          extern "C" LEAP_HIDDEN bool     leap_vr5_3d_WantHw();
+          extern "C" LEAP_HIDDEN unsigned leap_vr5_3d_UploadOrUpdateTex(unsigned cur_id, unsigned w, unsigned h, bool transparent, const uint32_t* ds_texels);
+          extern "C" LEAP_HIDDEN bool     leap_vr5_3d_RenderScene(const LeapVr5SceneDesc* desc, uint32_t* out_dst);
+          template <typename TV>
+          static inline const auto& leap_vr5_vref(const TV& v) noexcept {
+            if constexpr (std::is_pointer_v<std::decay_t<TV>>) return *v;
+            else return v;
+          }
+          """
+          r3d_txt = vr5_r3d_decls + "\n" + r3d_txt
+
+          vr5_hook_block = f"""
+            // === V49 Step-B: Nexell VR5 Offscreen Hardware 3D Rasterizer (256x192 FBO_3D) ===
+            if (leap_vr5_3d_WantHw() && (dispcnt_ & 0x4000u) == 0u) {{
+              clear_line(0);
+              const u32 _cc6665 = color_[row_of(0) + 1];
+              const u32 _cd24   = static_cast<u32>(depth_[row_of(0) + 1]) & 0xFFFFFFu;
+
+              static thread_local std::vector<LeapVr5Vtx>   _vr5_vbo;
+              static thread_local std::vector<LeapVr5Batch> _vr5_batches;
+              _vr5_vbo.clear();
+              _vr5_batches.clear();
+              if (_vr5_vbo.capacity() < 6144u) _vr5_vbo.reserve(6144u);
+              if (_vr5_batches.capacity() < 512u) _vr5_batches.reserve(512u);
+
+              const bool _tex_master_on = (dispcnt_ & 1u) != 0u;
+              u64 _vr5_prev_tkey = ~u64{{0}};
+              const TextureCache::Entry* _vr5_prev_entry = nullptr;
+              Shade _vr5_prev_tsh{{}};
+              u32 _vr5_poly_drawn = 0u;
+
+              for (u32 _pi = 0; _pi < npoly; ++_pi) {{
+                const Polygon& p = *polys[_pi];
+                if (p.degenerate) continue;
+                const u32 _nv = static_cast<u32>(p.{poly_nverts_f});
+                if (_nv < 3u) continue;
+
+                const u32 _pattr = static_cast<u32>(p.{poly_attr_f});
+                const u32 _bmode = (_pattr >> 4) & 3u;
+                if (_bmode == 3u) continue;
+                const u32 _palpha = (_pattr >> 16) & 0x1Fu;
+                if (_palpha == 0u) continue;
+
+                const bool _dequal = (_pattr & (1u << 14)) != 0u;
+                const bool _xlu_zw = (_pattr & (1u << 11)) != 0u;
+                const bool _toon   = (_bmode == 2u);
+                const bool _hl     = _toon && ((dispcnt_ & 2u) != 0u);
+
+                uint32_t _gl_tex = 0u;
+                bool     _has_tex = false;
+                bool     _tex_trans = false;
+                bool     _tex_semi  = false;
+                uint8_t  _ws = 0u, _wt = 0u;
+                uint32_t _tw_log2 = 3u, _th_log2 = 3u;
+                int32_t  _tw_px = 8, _th_px = 8;
+
+                const u32 _tfmt = (p.texparam >> 26) & 7u;
+                if (_tex_master_on && _tfmt != 0u) {{
+                  const u64 _tkey = (static_cast<u64>(p.texparam & 0x3FF7FFFFu) << 16) | static_cast<u64>(p.texpal & 0xFFFFu);
+                  const TextureCache::Entry* _ent = nullptr;
+                  if (_tkey == _vr5_prev_tkey && _vr5_prev_entry != nullptr) {{
+                    _ent = _vr5_prev_entry;
+                  }} else {{
+                    Shade _tsh{{}};
+                    if (texture_fields(_tsh, p)) {{
+                      (void)texcache_.lookup_ref(*vm_, _tsh.fmt, _tsh.base, static_cast<u32>(_tsh.width), static_cast<u32>(_tsh.height), _tsh.texpal, _tsh.alpha0);
+                      _ent = texcache_.leap_last_entry();
+                      if (_ent && !_ent->texels.empty()) {{
+                        if (_ent->vr5_tex_id == 0u || _ent->vr5_upload_gen != _ent->vr5_decode_gen) {{
+                          _ent->vr5_tex_id = leap_vr5_3d_UploadOrUpdateTex(
+                              _ent->vr5_tex_id,
+                              static_cast<unsigned>(_tsh.width),
+                              static_cast<unsigned>(_tsh.height),
+                              _ent->transparent,
+                              _ent->texels.data());
+                          _ent->vr5_upload_gen = _ent->vr5_decode_gen;
+                        }}
+                        _vr5_prev_tkey  = _tkey;
+                        _vr5_prev_entry = _ent;
+                        _vr5_prev_tsh   = _tsh;
+                      }} else {{
+                        _ent = nullptr;
+                      }}
+                    }}
+                  }}
+                  if (_ent && _ent->vr5_tex_id != 0u) {{
+                    _has_tex   = true;
+                    _gl_tex    = _ent->vr5_tex_id;
+                    _tex_trans = _ent->transparent;
+                    _tex_semi  = (_vr5_prev_tsh.fmt == 1u || _vr5_prev_tsh.fmt == 6u);
+                    _ws        = _vr5_prev_tsh.srep ? (_vr5_prev_tsh.sflip ? 2u : 1u) : 0u;
+                    _wt        = _vr5_prev_tsh.trep ? (_vr5_prev_tsh.tflip ? 2u : 1u) : 0u;
+                    _tw_px     = _vr5_prev_tsh.width;
+                    _th_px     = _vr5_prev_tsh.height;
+                    _tw_log2   = (_tw_px > 8) ? static_cast<uint32_t>(__builtin_ctz(static_cast<unsigned>(_tw_px))) : 3u;
+                    _th_log2   = (_th_px > 8) ? static_cast<uint32_t>(__builtin_ctz(static_cast<unsigned>(_th_px))) : 3u;
+                  }}
+                }}
+
+                uint8_t _pkind = 0u;
+                if (_has_tex) {{
+                  if (_bmode == 1u) _pkind = 3u;
+                  else if (_tex_trans) _pkind = 2u;
+                  else _pkind = 1u;
+                }}
+                const bool _blend_on = (_palpha < 31u) || (_has_tex && _bmode != 1u && _tex_semi);
+                const bool _zwrite   = (_palpha == 31u) ? (!_tex_semi || _xlu_zw) : _xlu_zw;
+                const uint8_t _sflags = (_blend_on ? 1u : 0u) | (_zwrite ? 2u : 0u) | (_dequal ? 4u : 0u);
+                const uint8_t _a8 = static_cast<uint8_t>((_palpha * 255u + 15u) / 31u);
+
+                int64_t _max_w = 0, _min_w = 0x7FFFFFFFFFFFFFFFLL;
+                int32_t _min_s = 0x7FFFFFFF, _min_t = 0x7FFFFFFF;
+                for (u32 _vi = 0; _vi < _nv; ++_vi) {{
+                  const auto& _vr = leap_vr5_vref(p.{poly_verts_f}[_vi]);
+                  const int64_t _wv = static_cast<int64_t>({vw_e});
+                  if (_wv > _max_w) _max_w = _wv;
+                  if (_wv < _min_w) _min_w = _wv;
+                  if (_has_tex) {{
+                    if (_vr.tex[0] < _min_s) _min_s = static_cast<int32_t>(_vr.tex[0]);
+                    if (_vr.tex[1] < _min_t) _min_t = static_cast<int32_t>(_vr.tex[1]);
+                  }}
+                }}
+                const bool _persp_w = (_min_w > 0 && _max_w > _min_w);
+
+                int32_t _s_rebase = 0, _t_rebase = 0;
+                if (_has_tex) {{
+                  if (_ws != 0u) {{
+                    const int32_t _s_per = _tw_px << ((_ws == 2u) ? 5 : 4);
+                    _s_rebase = _min_s & ~(_s_per - 1);
+                  }}
+                  if (_wt != 0u) {{
+                    const int32_t _t_per = _th_px << ((_wt == 2u) ? 5 : 4);
+                    _t_rebase = _min_t & ~(_t_per - 1);
+                  }}
+                }}
+
+                LeapVr5Vtx _pverts[10];
+                const u32 _nv_cap = (_nv <= 10u) ? _nv : 10u;
+                for (u32 _vi = 0; _vi < _nv_cap; ++_vi) {{
+                  const auto& _vr = leap_vr5_vref(p.{poly_verts_f}[_vi]);
+                  const int64_t _rx = static_cast<int64_t>({vx_e});
+                  const int64_t _ry = static_cast<int64_t>({vy_e});
+                  int64_t _rz = static_cast<int64_t>({vz_e});
+                  if (_rz < 0) _rz = 0; else if (_rz > 0xFFFFFF) _rz = 0xFFFFFF;
+
+                  int32_t _nx = static_cast<int32_t>(((_rx * 65534LL) >> (8 + {x_sh})) - 32767LL);
+                  int32_t _ny = static_cast<int32_t>(((_ry * 65534LL) / (192LL << {y_sh})) - 32767LL);
+                  int32_t _nz = static_cast<int32_t>(((_rz * 65534LL) / 0xFFFFFFLL) - 32767LL);
+                  if (_dequal) _nz = (_nz > -32764) ? (_nz - 3) : -32767;
+
+                  int16_t _nw = 32767;
+                  if (_persp_w) {{
+                    const int64_t _wv = static_cast<int64_t>({vw_e});
+                    const int32_t _ws16 = static_cast<int32_t>((_wv * 32767LL) / _max_w);
+                    _nw = static_cast<int16_t>(_ws16 < 32 ? 32 : (_ws16 > 32767 ? 32767 : _ws16));
+                  }}
+
+                  u32 _cr = (static_cast<u32>(_vr.fcol[0]) >> 3) & 0x3Fu;
+                  u32 _cg = (static_cast<u32>(_vr.fcol[1]) >> 3) & 0x3Fu;
+                  u32 _cb = (static_cast<u32>(_vr.fcol[2]) >> 3) & 0x3Fu;
+                  if (_toon) {{
+                    const u32 _ti = (_cr >> 1) & 0x1Fu;
+                    const u32 _tr = toon6_[0][_ti], _tg = toon6_[1][_ti], _tb = toon6_[2][_ti];
+                    if (!_hl) {{ _cr = _tr; _cg = _tg; _cb = _tb; }}
+                    else {{
+                      _cr = std::min<u32>(63u, _cr + _tr);
+                      _cg = std::min<u32>(63u, _cg + _tg);
+                      _cb = std::min<u32>(63u, _cb + _tb);
+                    }}
+                  }}
+
+                  int32_t _u12 = 0, _v12 = 0;
+                  if (_has_tex) {{
+                    const int32_t _s_rel = static_cast<int32_t>(_vr.tex[0]) - _s_rebase;
+                    const int32_t _t_rel = static_cast<int32_t>(_vr.tex[1]) - _t_rebase;
+                    _u12 = ((_s_rel << 8) >> _tw_log2);
+                    _v12 = ((_t_rel << 8) >> _th_log2);
+                    if (_u12 < -32767) _u12 = -32767; else if (_u12 > 32767) _u12 = 32767;
+                    if (_v12 < -32767) _v12 = -32767; else if (_v12 > 32767) _v12 = 32767;
+                  }}
+
+                  _pverts[_vi].x = static_cast<int16_t>(_nx < -32767 ? -32767 : (_nx > 32767 ? 32767 : _nx));
+                  _pverts[_vi].y = static_cast<int16_t>(_ny < -32767 ? -32767 : (_ny > 32767 ? 32767 : _ny));
+                  _pverts[_vi].z = static_cast<int16_t>(_nz < -32767 ? -32767 : (_nz > 32767 ? 32767 : _nz));
+                  _pverts[_vi].w = _nw;
+                  _pverts[_vi].r = static_cast<uint8_t>((_cr * 255u + 31u) / 63u);
+                  _pverts[_vi].g = static_cast<uint8_t>((_cg * 255u + 31u) / 63u);
+                  _pverts[_vi].b = static_cast<uint8_t>((_cb * 255u + 31u) / 63u);
+                  _pverts[_vi].a = _a8;
+                  _pverts[_vi].u = static_cast<int16_t>(_u12);
+                  _pverts[_vi].v = static_cast<int16_t>(_v12);
+                }}
+
+                const uint32_t _first_v = static_cast<uint32_t>(_vr5_vbo.size());
+                for (u32 _ti = 1u; _ti + 1u < _nv_cap; ++_ti) {{
+                  _vr5_vbo.push_back(_pverts[0]);
+                  _vr5_vbo.push_back(_pverts[_ti]);
+                  _vr5_vbo.push_back(_pverts[_ti + 1u]);
+                }}
+                const uint32_t _added_v = static_cast<uint32_t>(_vr5_vbo.size()) - _first_v;
+                if (!_vr5_batches.empty()) {{
+                  LeapVr5Batch& _last = _vr5_batches.back();
+                  if (_last.prog_kind == _pkind && _last.tex_id == _gl_tex &&
+                      _last.wrap_s == _ws && _last.wrap_t == _wt &&
+                      _last.state_flags == _sflags &&
+                      (_last.first_vert + _last.vert_count) == _first_v) {{
+                    _last.vert_count += _added_v;
+                    ++_vr5_poly_drawn;
+                    continue;
+                  }}
+                }}
+                _vr5_batches.push_back(LeapVr5Batch{{_first_v, _added_v, _gl_tex, _pkind, _ws, _wt, _sflags}});
+                ++_vr5_poly_drawn;
+              }}
+
+              LeapVr5SceneDesc _sdesc{{}};
+              _sdesc.verts            = _vr5_vbo.data();
+              _sdesc.num_verts        = static_cast<uint32_t>(_vr5_vbo.size());
+              _sdesc.batches          = _vr5_batches.data();
+              _sdesc.num_batches      = static_cast<uint32_t>(_vr5_batches.size());
+              _sdesc.num_polys        = _vr5_poly_drawn;
+              _sdesc.clear_color_6665 = _cc6665;
+              _sdesc.clear_depth_24   = _cd24;
+              _sdesc.y_skip_mode      = g_leap_3d_y_mode;
+
+              if (leap_vr5_3d_RenderScene(&_sdesc, out_dst_)) {{
+                for (u32 _ly = 0; _ly < 192u; ++_ly) line_touched_[_ly] = true;
+                rendered_once_ = true;
+                return;
+              }}
+            }}
+          """
+
+          m_vr5_anchor = re.search(r"(u32\s+live\s*=\s*0\s*;\s*u64\s+_prev_tkey\s*=\s*~u64\{0\}\s*;)", r3d_txt)
+          assert m_vr5_anchor, "V49 anchor in Renderer3D::render not found"
+          r3d_txt = r3d_txt[:m_vr5_anchor.start()] + vr5_hook_block + "\n  " + r3d_txt[m_vr5_anchor.start():]
+          open(r3d_path, "w", encoding="utf-8").write(r3d_txt)
+          log_patch("[V49-VR5-StepB-Render3D] Injected VR5 Offscreen 256x192 Hardware 3D Rasterizer + 16B Streamed VBO + Batch Coalescer")
+
+
           # 8. Scheduler: Fractional M/32 ARM9 + 50%/25% ARM7 Debt Coalescer + PXI Yield Coalescing:
           #    Why: Halves ARM7 context switches post-boot and batches multi-word PXI FIFO bursts before switching CPUs.
           sh_path = "dsperate_src/src/core/sched/scheduler.h"
@@ -3823,7 +4230,7 @@ jobs:
           PYEOF
           cat << 'LR_EOF' > dsperate_lr_src/src/libretro.cpp
                  // SPDX-License-Identifier: GPL-3.0-or-later
-          // DSperate LeapsterGS Unified v48 Libretro Frontend (VR5 Direct-Scanout fb1 + 11MB RAM Trim + Persistent Shader Cache) (Native 192p + O(1) Intrusive-LRU TexCache + De-Bloated Core + Full Optional Telemetry)
+          // DSperate LeapsterGS Unified v49 Libretro Frontend (VR5 Step-B Hardware 3D @ 256x192 + VMEM TexCache + 5.5MB JIT Arena) (Native 192p + O(1) Intrusive-LRU TexCache + De-Bloated Core + Full Optional Telemetry)
           #include "libretro.h"
           #include "core/nds.h"
           #include "core/host_cores.h"
@@ -3954,7 +4361,7 @@ jobs:
           enum class LayoutMode : uint8_t { Bottom = 0, BottomLocked = 1, Top = 2, Stacked = 3 };
           enum class SkipMode   : uint8_t { Off, AutoCb, Deadline1, Deadline2, Deadline3, Deadline4, Deadline5, Fixed1, Fixed2, Period };
           enum class AudSyncMode : uint8_t { Const441 = 0, Raw441 = 1 };
-          enum class Vr5Mode : uint8_t { LinearFb1 = 0, NearestFb1 = 1, SharpFb1 = 2, CpuV45 = 3, SharpAsync = 4 };
+          enum class Vr53DMode : uint8_t { Vr5Hw3D = 0, CpuSw3D = 1 };
 
           std::unique_ptr<ds::NDS> nds;
           std::string rom_path;
@@ -4040,11 +4447,11 @@ jobs:
           bool telemetry_on = true;
           FILE* tfp = nullptr;
           uint64_t t_win_us = 0, t_emu_us = 0, t_core_us = 0, t_blt_us = 0, t_vcb_us = 0, t_cap9_acc = 0;
-          uint64_t t_vr5_up_us = 0, t_vr5_kk_us = 0, t_vr5_wt_us = 0, t_vr5_rb_us = 0;
-          bool t_vr5_probed_sec = false;
-          Vr5Mode cfg_vr5_mode = Vr5Mode::LinearFb1;
-          int cfg_vr5_yflip_opt = -1; // -1=auto, 0=normal, 1=flipped
+          uint64_t t_vr5_vb_us = 0, t_vr5_gpu_us = 0, t_vr5_rb_us = 0;
+          uint32_t t_vr5_scenes = 0, t_vr5_polys = 0, t_vr5_draws = 0;
+          Vr53DMode cfg_vr5_3d_mode = Vr53DMode::Vr5Hw3D;
           unsigned vr5_init_ms_logged = 0u;
+          bool vr5_init_logged_to_tfp = false;
           bool auto_peek_top_on = true;
           unsigned peek_top_state = 0u;
           uint32_t t_sec = 0, t_fps = 0, t_prof_f = 0, t_prof_r = 0, t_vreal = 0, t_vskp = 0, t_aud_in = 0, t_grains = 0, t_tch_f = 0;
@@ -4299,16 +4706,45 @@ jobs:
           }
 
           // ============================================================================
-          // NEXELL VR5 (200 MHz BCLK) STEP-A HARDWARE PRESENTATION & FILTER ENGINE
-          //   - Direct zero-WriteBits 256x192 -> 64x64 Morton VFP-64B texture upload
-          //   - 0-branch VR5 inline ASM Sharp-Bilinear / Bilinear / Nearest shaders
-          //   - Direct zero-ReadBits 320x240 <- 64x64 Morton VFP-64B FBO readback
-          //   - Double-buffered 1-frame async GPU||CPU overlap + live silicon telemetry
+          // NEXELL VR5 (200 MHz BCLK) STEP-B OFFSCREEN HARDWARE 3D RASTERIZER (256x192)
+          //   - Zero /dev/fb1 eglSwapBuffers (100% offscreen FBO_3D -> zero MLC conflicts!)
+          //   - 16-byte CompactVtx streamed VBO + perspective-correct homogeneous W
+          //   - VMEM-resident NDS textures tied to O(1) Intrusive-LRU TextureCache
+          //   - 0-branch VR5 inline ASM opaque TMU-0 shader + cutout/decal/Gouraud shaders
+          //   - Self-calibrated 64x64 Morton VFP-64B RGBA8888 -> DSperate 6665 readback
           // ============================================================================
-          enum class Vr5OutLayout : uint8_t {
-            GlReadPixels = 0,
-            Linear565    = 1,
-            Morton64_565 = 2
+          struct LeapVr5Vtx {
+            int16_t x, y, z, w;
+            uint8_t r, g, b, a;
+            int16_t u, v;
+          };
+          static_assert(sizeof(LeapVr5Vtx) == 16, "LeapVr5Vtx must be 16 bytes");
+
+          struct LeapVr5Batch {
+            uint32_t first_vert;
+            uint32_t vert_count;
+            uint32_t tex_id;
+            uint8_t  prog_kind;   // 0=gouraud, 1=tex_opaque, 2=tex_alpha, 3=tex_decal
+            uint8_t  wrap_s;      // 0=clamp, 1=repeat, 2=mirror
+            uint8_t  wrap_t;      // 0=clamp, 1=repeat, 2=mirror
+            uint8_t  state_flags; // bit0=blend, bit1=depth_write, bit2=depth_lequal
+          };
+
+          struct LeapVr5SceneDesc {
+            const LeapVr5Vtx*   verts;
+            uint32_t            num_verts;
+            const LeapVr5Batch* batches;
+            uint32_t            num_batches;
+            uint32_t            num_polys;
+            uint32_t            clear_color_6665;
+            uint32_t            clear_depth_24;
+            uint32_t            y_skip_mode;
+          };
+
+          enum class Vr5Fbo3DLayout : uint8_t {
+            GlReadPixels   = 0,
+            LinearRgba32   = 1,
+            Morton64Rgba32 = 2
           };
 
           struct Vr5SubTileXY { uint8_t lx, ly; };
@@ -4335,28 +4771,6 @@ jobs:
             return (macro << 12) | m;
           }
 
-          static inline __attribute__((always_inline)) uint32_t vr5_pack2_xrgb_to_565(uint32_t c0, uint32_t c1) {
-            const uint32_t p0 = ((c0 >> 8) & 0xF800u) | ((c0 >> 5) & 0x07E0u) | ((c0 >> 3) & 0x001Fu);
-            const uint32_t p1 = ((c1 >> 8) & 0xF800u) | ((c1 >> 5) & 0x07E0u) | ((c1 >> 3) & 0x001Fu);
-            return p0 | (p1 << 16);
-          }
-
-          static inline __attribute__((always_inline)) void vr5_vfp_copy64_to_io(void* dst_io, const uint32_t* src_l1) {
-          #if defined(__arm__)
-            void* d = dst_io;
-            const uint32_t* s = src_l1;
-            __asm__ volatile(
-                "vldmia %[s], {d0-d7}\n\t"
-                "vstmia %[d], {d0-d7}\n\t"
-                :
-                : [s] "r"(s), [d] "r"(d)
-                : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "memory"
-            );
-          #else
-            std::memcpy(dst_io, src_l1, 64);
-          #endif
-          }
-
           static inline __attribute__((always_inline)) void vr5_vfp_load64_from_io(uint32_t* dst_l1, const void* src_io) {
           #if defined(__arm__)
             uint32_t* d = dst_l1;
@@ -4374,113 +4788,28 @@ jobs:
           #endif
           }
 
-          static void vr5_vfp_burst_memcpy(void* dst, const void* src, size_t nbytes) {
-          #if defined(__arm__)
-            const uint8_t* s = static_cast<const uint8_t*>(src);
-            uint8_t* d = static_cast<uint8_t*>(dst);
-            size_t chunks = nbytes >> 6;
-            while (chunks--) {
-              __asm__ volatile(
-                  "pld [%[s], #128]\n\t"
-                  "vldmia %[s]!, {d0-d7}\n\t"
-                  "vstmia %[d]!, {d0-d7}\n\t"
-                  : [s] "+r"(s), [d] "+r"(d)
-                  :
-                  : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "memory"
-              );
+          static inline bool leap_skip_3d_y_row(unsigned y, unsigned mode) {
+            if (mode == 0u || y >= 192u) return false;
+            if (mode == 1u) return (y & 3u) == 2u;
+            if (mode == 2u) return (y < 191u) && ((((y * 43691u) >> 17) * 3u + 1u) == y);
+            return (y & 1u) == 1u;
+          }
+
+          // Fast O(1)-coarse + full-verify black framebuffer detector for Pure-2D Auto-Peek
+          static inline bool is_ds_fb_all_black(const uint32_t* fb) {
+            for (unsigned i = 384u; i < 256u * 192u; i += 768u) {
+              if ((fb[i] & 0x00F8F8F8u) != 0u) return false;
             }
-            if (nbytes & 63u) std::memcpy(d, s, nbytes & 63u);
-          #else
-            std::memcpy(dst, src, nbytes);
-          #endif
-          }
-
-          static void vr5_swizzle_256x192_xrgb_to_morton565(void* __restrict__ dst_io,
-                                                            const uint32_t* __restrict__ src_xrgb) {
-            uint8_t* d_io = static_cast<uint8_t*>(dst_io);
-            alignas(8) uint32_t w[16];
-            for (unsigned ty = 0; ty < 3u; ++ty) {
-              for (unsigned tx = 0; tx < 4u; ++tx) {
-                const uint32_t* macro_base = src_xrgb + (ty * 64u) * 256u + (tx * 64u);
-                for (unsigned sb = 0; sb < 256u; sb += 2u, d_io += 64) {
-                  const Vr5SubTileXY st = kVr5SubTileLut[sb];
-                  const uint32_t* r0 = macro_base + uint32_t(st.ly) * 256u + uint32_t(st.lx);
-                  const uint32_t* r1 = r0 + 256u;
-                  const uint32_t* r2 = r0 + 512u;
-                  const uint32_t* r3 = r0 + 768u;
-                  w[0]  = vr5_pack2_xrgb_to_565(r0[0], r0[1]);
-                  w[1]  = vr5_pack2_xrgb_to_565(r1[0], r1[1]);
-                  w[2]  = vr5_pack2_xrgb_to_565(r0[2], r0[3]);
-                  w[3]  = vr5_pack2_xrgb_to_565(r1[2], r1[3]);
-                  w[4]  = vr5_pack2_xrgb_to_565(r2[0], r2[1]);
-                  w[5]  = vr5_pack2_xrgb_to_565(r3[0], r3[1]);
-                  w[6]  = vr5_pack2_xrgb_to_565(r2[2], r2[3]);
-                  w[7]  = vr5_pack2_xrgb_to_565(r3[2], r3[3]);
-                  w[8]  = vr5_pack2_xrgb_to_565(r0[4], r0[5]);
-                  w[9]  = vr5_pack2_xrgb_to_565(r1[4], r1[5]);
-                  w[10] = vr5_pack2_xrgb_to_565(r0[6], r0[7]);
-                  w[11] = vr5_pack2_xrgb_to_565(r1[6], r1[7]);
-                  w[12] = vr5_pack2_xrgb_to_565(r2[4], r2[5]);
-                  w[13] = vr5_pack2_xrgb_to_565(r3[4], r3[5]);
-                  w[14] = vr5_pack2_xrgb_to_565(r2[6], r2[7]);
-                  w[15] = vr5_pack2_xrgb_to_565(r3[6], r3[7]);
-                  vr5_vfp_copy64_to_io(d_io, w);
-                }
-              }
+            for (unsigned i = 0u; i < 256u * 192u; ++i) {
+              if ((fb[i] & 0x00F8F8F8u) != 0u) return false;
             }
+            return true;
           }
 
-          static void vr5_convert_256x192_xrgb_to_lin565(uint16_t* __restrict__ dst565,
-                                                         const uint32_t* __restrict__ src_xrgb) {
-            uint32_t* d32 = reinterpret_cast<uint32_t*>(dst565);
-            for (unsigned i = 0; i < (256u * 192u) / 2u; ++i) {
-              d32[i] = vr5_pack2_xrgb_to_565(src_xrgb[i * 2u], src_xrgb[i * 2u + 1u]);
-            }
-          }
-
-          static void vr5_unswizzle_320x240_morton565_cols(uint16_t* __restrict__ dst_linear,
-                                                           const void* __restrict__ src_io,
-                                                           unsigned tiles_per_row,
-                                                           unsigned tx_begin,
-                                                           unsigned tx_end) {
-            const uint8_t* base_io = static_cast<const uint8_t*>(src_io);
-            alignas(8) uint32_t w[16];
-            for (unsigned ty = 0; ty < 4u; ++ty) {
-              const unsigned max_ly = (ty == 3u) ? 48u : 64u;
-              for (unsigned tx = tx_begin; tx < tx_end; ++tx) {
-                const uint8_t* tile_io = base_io + ((ty * tiles_per_row + tx) * 8192u);
-                for (unsigned sb = 0; sb < 256u; sb += 2u) {
-                  const Vr5SubTileXY st = kVr5SubTileLut[sb];
-                  if (st.ly >= max_ly) continue;
-                  vr5_vfp_load64_from_io(w, tile_io + sb * 32u);
-                  const unsigned gx = tx * 64u + uint32_t(st.lx);
-                  const unsigned gy0 = ty * 64u + uint32_t(st.ly);
-                  uint32_t* d0 = reinterpret_cast<uint32_t*>(dst_linear + gy0 * 320u + gx);
-                  uint32_t* d1 = d0 + 160u;
-                  uint32_t* d2 = d0 + 320u;
-                  uint32_t* d3 = d0 + 480u;
-                  d0[0] = w[0]; d0[1] = w[2]; d0[2] = w[8];  d0[3] = w[10];
-                  d1[0] = w[1]; d1[1] = w[3]; d1[2] = w[9];  d1[3] = w[11];
-                  d2[0] = w[4]; d2[1] = w[6]; d2[2] = w[12]; d2[3] = w[14];
-                  d3[0] = w[5]; d3[1] = w[7]; d3[2] = w[13]; d3[3] = w[15];
-                }
-              }
-            }
-          }
-
-          static inline uint64_t now_ms_u64() {
-            return now_us() / 1000ULL;
-          }
-
-          static std::atomic<bool>     g_in_retro_run{false};
-          static std::atomic<uint64_t> g_last_retro_run_end_ms{0};
-
-          struct Vr5StepAEngine {
+          struct Vr5StepB3DEngine {
+            static constexpr unsigned V_EGL_PBUFFER_BIT            = 0x0001;
             static constexpr unsigned V_EGL_WINDOW_BIT             = 0x0004;
             static constexpr unsigned V_EGL_OPENGL_ES2_BIT         = 0x0004;
-            static constexpr int      V_EGL_RED_SIZE               = 0x3024;
-            static constexpr int      V_EGL_GREEN_SIZE             = 0x3023;
-            static constexpr int      V_EGL_BLUE_SIZE              = 0x3022;
             static constexpr int      V_EGL_SURFACE_TYPE           = 0x3033;
             static constexpr int      V_EGL_RENDERABLE_TYPE        = 0x3040;
             static constexpr int      V_EGL_WIDTH                  = 0x3057;
@@ -4491,8 +4820,14 @@ jobs:
             static constexpr int      V_EGL_NONE                   = 0x3038;
             static constexpr unsigned V_EGL_OPENGL_ES_API          = 0x30A0;
 
+            static constexpr unsigned V_GL_DEPTH_BUFFER_BIT        = 0x00000100;
             static constexpr unsigned V_GL_COLOR_BUFFER_BIT        = 0x00004000;
             static constexpr unsigned V_GL_TRIANGLES               = 0x0004;
+            static constexpr unsigned V_GL_LESS                    = 0x0201;
+            static constexpr unsigned V_GL_LEQUAL                  = 0x0203;
+            static constexpr unsigned V_GL_ONE                     = 1;
+            static constexpr unsigned V_GL_SRC_ALPHA               = 0x0302;
+            static constexpr unsigned V_GL_ONE_MINUS_SRC_ALPHA     = 0x0303;
             static constexpr unsigned V_GL_CULL_FACE               = 0x0B44;
             static constexpr unsigned V_GL_DEPTH_TEST              = 0x0B71;
             static constexpr unsigned V_GL_BLEND                   = 0x0BE2;
@@ -4500,44 +4835,59 @@ jobs:
             static constexpr unsigned V_GL_UNPACK_ALIGNMENT        = 0x0CF5;
             static constexpr unsigned V_GL_PACK_ALIGNMENT          = 0x0D05;
             static constexpr unsigned V_GL_TEXTURE_2D              = 0x0DE1;
-            static constexpr unsigned V_GL_FLOAT                   = 0x1406;
-            static constexpr unsigned V_GL_RGB                     = 0x1907;
+            static constexpr unsigned V_GL_UNSIGNED_BYTE           = 0x1401;
+            static constexpr unsigned V_GL_SHORT                   = 0x1402;
+            static constexpr unsigned V_GL_RGBA                    = 0x1908;
             static constexpr int      V_GL_NEAREST                 = 0x2600;
-            static constexpr int      V_GL_LINEAR                  = 0x2601;
             static constexpr unsigned V_GL_TEXTURE_MAG_FILTER      = 0x2800;
             static constexpr unsigned V_GL_TEXTURE_MIN_FILTER      = 0x2801;
             static constexpr unsigned V_GL_TEXTURE_WRAP_S          = 0x2802;
             static constexpr unsigned V_GL_TEXTURE_WRAP_T          = 0x2803;
+            static constexpr int      V_GL_REPEAT                  = 0x2901;
             static constexpr int      V_GL_CLAMP_TO_EDGE           = 0x812F;
-            static constexpr unsigned V_GL_UNSIGNED_SHORT_5_6_5    = 0x8363;
+            static constexpr int      V_GL_MIRRORED_REPEAT         = 0x8370;
+            static constexpr unsigned V_GL_DEPTH_COMPONENT16       = 0x81A5;
             static constexpr unsigned V_GL_TEXTURE0                = 0x84C0;
             static constexpr unsigned V_GL_ARRAY_BUFFER            = 0x8892;
-            static constexpr unsigned V_GL_STATIC_DRAW             = 0x88E4;
+            static constexpr unsigned V_GL_DYNAMIC_DRAW            = 0x88E8;
             static constexpr unsigned V_GL_FRAGMENT_SHADER         = 0x8B30;
             static constexpr unsigned V_GL_VERTEX_SHADER           = 0x8B31;
             static constexpr unsigned V_GL_COMPILE_STATUS          = 0x8B81;
             static constexpr unsigned V_GL_LINK_STATUS             = 0x8B82;
             static constexpr unsigned V_GL_FRAMEBUFFER             = 0x8D40;
+            static constexpr unsigned V_GL_RENDERBUFFER            = 0x8D41;
             static constexpr unsigned V_GL_COLOR_ATTACHMENT0       = 0x8CE0;
+            static constexpr unsigned V_GL_DEPTH_ATTACHMENT        = 0x8D00;
             static constexpr unsigned V_GL_FRAMEBUFFER_COMPLETE    = 0x8CD5;
 
             bool attempted        = false;
             bool ready            = false;
-            bool win_y_flip_auto  = true;
-            int  win_w            = 320;
-            int  win_h            = 240;
-            char fail_reason[160] = "not_inited";
+            bool used_win_surf    = false;
+            bool has_asm_opaque   = false;
+            bool has_asm_alpha    = false;
+            bool fbo_y_inverted   = false;
+            char fail_reason[160] = "lazy_wait_3d";
 
-            struct fb_var_screeninfo saved_fb0_var{};
-            struct fb_var_screeninfo saved_fb1_var{};
-            bool have_fb0_var = false;
-            bool have_fb1_var = false;
+            unsigned r_shift = 0u, g_shift = 8u, b_shift = 16u, a_shift = 24u;
+            bool     fast_abgr32 = true;
 
-            std::atomic<bool> fb1_owns_mlc{false};
-            std::atomic<bool> wd_stop{false};
-            bool              wd_started = false;
-            pthread_t         wd_thread{};
-            pthread_mutex_t   mlc_mtx = PTHREAD_MUTEX_INITIALIZER;
+            Vr5Fbo3DLayout fbo_layout        = Vr5Fbo3DLayout::GlReadPixels;
+            unsigned       fbo_tiles_per_row = 4u;
+            unsigned       fbo_3d            = 0u;
+            unsigned       fbo_color_tex     = 0u;
+            unsigned       fbo_depth_rbo     = 0u;
+            void*          fbo_virt          = nullptr;
+            uint32_t       fbo_sz            = 0u;
+
+            unsigned       vbo_3d            = 0u;
+            size_t         vbo_cap_bytes     = 0u;
+            unsigned       progs[4]          = {0u, 0u, 0u, 0u};
+
+            uint8_t               tex_wrap_cache[2048] = {};
+            std::vector<uint32_t> tex_upload_scratch;
+            std::vector<uint32_t> readback_scratch;
+            pthread_mutex_t       del_mtx = PTHREAD_MUTEX_INITIALIZER;
+            std::vector<unsigned> pending_del_tex;
 
             void *h_boot = nullptr, *h_egl = nullptr, *h_vr5 = nullptr, *h_gles = nullptr;
             void *dpy = nullptr, *surf = nullptr, *ctx = nullptr;
@@ -4546,12 +4896,10 @@ jobs:
             unsigned (*p_eglInitialize)(void*, int*, int*) = nullptr;
             unsigned (*p_eglBindAPI)(unsigned) = nullptr;
             unsigned (*p_eglChooseConfig)(void*, const int*, void**, int, int*) = nullptr;
+            void*    (*p_eglCreatePbufferSurface)(void*, void*, const int*) = nullptr;
             void*    (*p_eglCreateWindowSurface)(void*, void*, void*, const int*) = nullptr;
             void*    (*p_eglCreateContext)(void*, void*, void*, const int*) = nullptr;
             unsigned (*p_eglMakeCurrent)(void*, void*, void*, void*) = nullptr;
-            unsigned (*p_eglSwapBuffers)(void*, void*) = nullptr;
-            unsigned (*p_eglSwapInterval)(void*, int) = nullptr;
-            unsigned (*p_eglQuerySurface)(void*, void*, int, int*) = nullptr;
             void*    (*p_eglGetCurrentContext)(void) = nullptr;
             void*    (*p_eglGetCurrentDisplay)(void) = nullptr;
             void*    (*p_eglGetCurrentSurface)(int) = nullptr;
@@ -4562,9 +4910,14 @@ jobs:
             void     (*p_glViewport)(int, int, int, int) = nullptr;
             void     (*p_glScissor)(int, int, int, int) = nullptr;
             void     (*p_glClearColor)(float, float, float, float) = nullptr;
+            void     (*p_glClearDepthf)(float) = nullptr;
             void     (*p_glClear)(unsigned) = nullptr;
             void     (*p_glEnable)(unsigned) = nullptr;
             void     (*p_glDisable)(unsigned) = nullptr;
+            void     (*p_glDepthFunc)(unsigned) = nullptr;
+            void     (*p_glDepthMask)(unsigned char) = nullptr;
+            void     (*p_glBlendFunc)(unsigned, unsigned) = nullptr;
+            void     (*p_glBlendFuncSeparate)(unsigned, unsigned, unsigned, unsigned) = nullptr;
             void     (*p_glPixelStorei)(unsigned, int) = nullptr;
             void     (*p_glFlush)(void) = nullptr;
             void     (*p_glFinish)(void) = nullptr;
@@ -4587,6 +4940,7 @@ jobs:
             void     (*p_glBindBuffer)(unsigned, unsigned) = nullptr;
             void     (*p_glBufferData)(unsigned, intptr_t, const void*, unsigned) = nullptr;
             void     (*p_glEnableVertexAttribArray)(unsigned) = nullptr;
+            void     (*p_glDisableVertexAttribArray)(unsigned) = nullptr;
             void     (*p_glVertexAttribPointer)(unsigned, int, unsigned, unsigned char, int, const void*) = nullptr;
             void     (*p_glDrawArrays)(unsigned, int, int) = nullptr;
 
@@ -4596,52 +4950,21 @@ jobs:
             void     (*p_glBindTexture)(unsigned, unsigned) = nullptr;
             void     (*p_glTexParameteri)(unsigned, unsigned, int) = nullptr;
             void     (*p_glTexImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void*) = nullptr;
-            void     (*p_glTexSubImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void*) = nullptr;
 
             void     (*p_glGenFramebuffers)(int, unsigned*) = nullptr;
-            void     (*p_glDeleteFramebuffers)(int, const unsigned*) = nullptr;
             void     (*p_glBindFramebuffer)(unsigned, unsigned) = nullptr;
             void     (*p_glFramebufferTexture2D)(unsigned, unsigned, unsigned, unsigned, int) = nullptr;
             unsigned (*p_glCheckFramebufferStatus)(unsigned) = nullptr;
-
-            unsigned prog_copy        = 0;
-            unsigned prog_sharp       = 0;
-            bool     sharp_attempted  = false;
-            bool     has_asm_copy     = false;
-            bool     has_asm_sharp    = false;
-            unsigned vbo_quads        = 0;
-
-            unsigned src_tex[2][2]    = {{0, 0}, {0, 0}};
-            void*    src_virt[2][2]   = {{nullptr, nullptr}, {nullptr, nullptr}};
-            uint32_t src_sz[2][2]     = {{0, 0}, {0, 0}};
-            int      src_filt[2][2]   = {{0, 0}, {0, 0}};
-            bool     direct_tex_ok    = false;
-
-            bool         out_fbo_inited    = false;
-            unsigned     out_fbo[2]        = {0, 0};
-            unsigned     out_tex[2]        = {0, 0};
-            void*        out_virt[2]       = {nullptr, nullptr};
-            uint32_t     out_sz[2]         = {0, 0};
-            Vr5OutLayout out_layout        = Vr5OutLayout::GlReadPixels;
-            unsigned     out_tiles_per_row = 5u;
-
-            unsigned cur_slot         = 0u;
-            bool     slot_inflight[2] = {false, false};
-            bool     slot_ready[2]    = {false, false};
-            bool     slot_stacked[2]  = {false, false};
-            uint64_t slot_kick_us[2]  = {0, 0};
-            bool     fbo_cleared_blk[2] = {false, false};
-            unsigned win_clear_rem    = 3u;
-            bool     prev_win_stacked = false;
-            uint64_t last_gpu_1f_us   = 1700ULL;
-
-            std::vector<uint16_t> stage565; // Allocated ONLY if !direct_tex_ok (saves 96 KB BSS!)
+            void     (*p_glGenRenderbuffers)(int, unsigned*) = nullptr;
+            void     (*p_glBindRenderbuffer)(unsigned, unsigned) = nullptr;
+            void     (*p_glRenderbufferStorage)(unsigned, unsigned, int, int) = nullptr;
+            void     (*p_glFramebufferRenderbuffer)(unsigned, unsigned, unsigned, unsigned) = nullptr;
 
             struct CtxGuard {
-              Vr5StepAEngine& e;
+              Vr5StepB3DEngine& e;
               void *prev_dpy = nullptr, *prev_draw = nullptr, *prev_read = nullptr, *prev_ctx = nullptr;
               bool switched = false;
-              explicit CtxGuard(Vr5StepAEngine& eng) : e(eng) {
+              explicit CtxGuard(Vr5StepB3DEngine& eng) : e(eng) {
                 if (!e.p_eglGetCurrentContext || !e.p_eglMakeCurrent) return;
                 prev_ctx = e.p_eglGetCurrentContext();
                 if (prev_ctx != e.ctx) {
@@ -4660,93 +4983,6 @@ jobs:
                 }
               }
             };
-
-            static bool is_direct_fb1_mode(Vr5Mode m) {
-              return (m == Vr5Mode::LinearFb1 || m == Vr5Mode::NearestFb1 || m == Vr5Mode::SharpFb1);
-            }
-
-            void restore_fb0_mlc_locked() {
-              if (!have_fb0_var) return;
-              const int fd0 = ::open("/dev/fb0", O_RDWR);
-              if (fd0 >= 0) {
-                struct fb_var_screeninfo cur0{};
-                struct fb_var_screeninfo v0 = saved_fb0_var;
-                if (::ioctl(fd0, FBIOGET_VSCREENINFO, &cur0) == 0 && cur0.yres_virtual >= saved_fb0_var.yres) {
-                  v0.xoffset = cur0.xoffset;
-                  v0.yoffset = cur0.yoffset;
-                }
-                v0.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
-                (void)::ioctl(fd0, FBIOPUT_VSCREENINFO, &v0);
-                (void)::ioctl(fd0, FBIOBLANK, FB_BLANK_UNBLANK);
-                (void)::ioctl(fd0, FBIOPAN_DISPLAY, &v0);
-                ::close(fd0);
-              }
-            }
-
-            void activate_fb1_mlc_locked() {
-              if (!have_fb1_var) return;
-              const int fd1 = ::open("/dev/fb1", O_RDWR);
-              if (fd1 >= 0) {
-                struct fb_var_screeninfo v1 = saved_fb1_var;
-                v1.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
-                (void)::ioctl(fd1, FBIOPUT_VSCREENINFO, &v1);
-                (void)::ioctl(fd1, FBIOBLANK, FB_BLANK_UNBLANK);
-                ::close(fd1);
-              }
-            }
-
-            static void* watchdog_entry(void* arg) {
-              Vr5StepAEngine* self = static_cast<Vr5StepAEngine*>(arg);
-              while (!self->wd_stop.load(std::memory_order_acquire)) {
-                ::usleep(35000); // 35 ms poll (~0.00% CPU)
-                if (self->wd_stop.load(std::memory_order_acquire)) break;
-                if (!self->fb1_owns_mlc.load(std::memory_order_acquire)) continue;
-                if (g_in_retro_run.load(std::memory_order_acquire)) continue;
-                const uint64_t last_end = g_last_retro_run_end_ms.load(std::memory_order_acquire);
-                if (last_end != 0ULL && (now_ms_u64() - last_end) >= 90ULL) {
-                  pthread_mutex_lock(&self->mlc_mtx);
-                  if (self->fb1_owns_mlc.load(std::memory_order_relaxed) &&
-                      !g_in_retro_run.load(std::memory_order_acquire) &&
-                      (now_ms_u64() - g_last_retro_run_end_ms.load(std::memory_order_acquire)) >= 90ULL) {
-                    self->fb1_owns_mlc.store(false, std::memory_order_release);
-                    self->restore_fb0_mlc_locked();
-                  }
-                  pthread_mutex_unlock(&self->mlc_mtx);
-                }
-              }
-              return nullptr;
-            }
-
-            void ensure_watchdog_started() {
-              if (wd_started) return;
-              wd_stop.store(false, std::memory_order_release);
-              if (pthread_create(&wd_thread, nullptr, &Vr5StepAEngine::watchdog_entry, this) == 0) {
-                wd_started = true;
-              }
-            }
-
-            void release_mlc_to_fb0(bool drain_vr5_wq) {
-              if (ready) {
-                CtxGuard cg(*this);
-                p_glFinish();
-              }
-              if (drain_vr5_wq && fb1_owns_mlc.load(std::memory_order_acquire)) {
-                ::usleep(10000); // Let vr5-wq finish any pending fb_pan_display(registered_fb[1])
-              }
-              pthread_mutex_lock(&mlc_mtx);
-              fb1_owns_mlc.store(false, std::memory_order_release);
-              restore_fb0_mlc_locked();
-              pthread_mutex_unlock(&mlc_mtx);
-            }
-
-            void shutdown_watchdog_and_restore_fb0() {
-              if (wd_started) {
-                wd_stop.store(true, std::memory_order_release);
-                pthread_join(wd_thread, nullptr);
-                wd_started = false;
-              }
-              release_mlc_to_fb0(true);
-            }
 
             void set_fail(const char* prefix, const char* detail) {
               std::snprintf(fail_reason, sizeof fail_reason, "%s:%s", prefix, detail ? detail : "null");
@@ -4806,14 +5042,8 @@ jobs:
               return write_atomic_bin(boot_so_path, kVr5BootSo, sizeof(kVr5BootSo));
             }
 
-            unsigned compile_prog(const char* vs_src, const char* fs_src) {
+            unsigned link_3d_prog(unsigned vs, const char* fs_src) {
               int ok = 0;
-              const unsigned vs = p_glCreateShader(V_GL_VERTEX_SHADER);
-              p_glShaderSource(vs, 1, &vs_src, nullptr);
-              p_glCompileShader(vs);
-              p_glGetShaderiv(vs, V_GL_COMPILE_STATUS, &ok);
-              if (!ok) return 0u;
-
               const unsigned fs = p_glCreateShader(V_GL_FRAGMENT_SHADER);
               p_glShaderSource(fs, 1, &fs_src, nullptr);
               p_glCompileShader(fs);
@@ -4824,7 +5054,8 @@ jobs:
               p_glAttachShader(pr, vs);
               p_glAttachShader(pr, fs);
               p_glBindAttribLocation(pr, 0, "a_pos");
-              p_glBindAttribLocation(pr, 1, "a_uv");
+              p_glBindAttribLocation(pr, 1, "a_col");
+              p_glBindAttribLocation(pr, 2, "a_uv");
               p_glLinkProgram(pr);
               p_glGetProgramiv(pr, V_GL_LINK_STATUS, &ok);
               if (!ok) return 0u;
@@ -4832,57 +5063,6 @@ jobs:
               const int ul = p_glGetUniformLocation(pr, "u_tex");
               if (ul >= 0) p_glUniform1i(ul, 0);
               return pr;
-            }
-
-            unsigned get_sharp_prog() {
-              if (prog_sharp) return prog_sharp;
-              if (sharp_attempted) return prog_copy;
-              sharp_attempted = true;
-              const char* vs_sharp =
-                  "attribute vec2 a_pos;\n"
-                  "attribute highp vec2 a_uv;\n"
-                  "varying highp vec2 v_tc;\n"
-                  "void main() {\n"
-                  "  gl_Position = vec4(a_pos, 0.0, 1.0);\n"
-                  "  v_tc = a_uv * vec2(256.0, 192.0) - vec2(0.5, 0.5);\n"
-                  "}\n";
-              const char* fs_sharp_asm_rgba =
-                  "#extension vendor_mode:enable\n"
-                  "precision highp float;\n"
-                  "varying highp vec2 v_tc;\n"
-                  "void main() {\n"
-                  "  vec2 base = floor(v_tc);\n"
-                  "  vec2 f = clamp((v_tc - base - 0.5) * 2.0 + 0.5, 0.0, 1.0);\n"
-                  "  vec2 uv = (base + 0.5 + f) * vec2(1.0 / 256.0, 1.0 / 192.0);\n"
-                  "  int raw;\n"
-                  "  float bias = 1.0;\n"
-                  "  __asm__(\"tex.bias.stall 0, %0, %1, %2, %3\" : \"=r\"(raw) : \"f\"(uv.x), \"f\"(uv.y), \"f\"(bias));\n"
-                  "  lowp float r, g, b, a;\n"
-                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(a) : \"r\"(raw));\n"
-                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(b) : \"r\"(raw >> 8));\n"
-                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(g) : \"r\"(raw >> 16));\n"
-                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(r) : \"r\"(raw >> 24));\n"
-                  "  gl_FragColor = vec4(r, g, b, a);\n"
-                  "}\n";
-              prog_sharp = compile_prog(vs_sharp, fs_sharp_asm_rgba);
-              if (prog_sharp) {
-                has_asm_sharp = true;
-              } else {
-                const char* fs_sharp_glsl =
-                    "precision highp float;\n"
-                    "varying highp vec2 v_tc;\n"
-                    "uniform sampler2D u_tex;\n"
-                    "void main() {\n"
-                    "  vec2 base = floor(v_tc);\n"
-                    "  vec2 f = clamp((v_tc - base - 0.5) * 2.0 + 0.5, 0.0, 1.0);\n"
-                    "  vec2 uv = (base + 0.5 + f) * vec2(1.0 / 256.0, 1.0 / 192.0);\n"
-                    "  gl_FragColor = texture2D(u_tex, uv);\n"
-                    "}\n";
-                prog_sharp = compile_prog(vs_sharp, fs_sharp_glsl);
-                has_asm_sharp = false;
-              }
-              if (!prog_sharp) prog_sharp = prog_copy;
-              return prog_sharp;
             }
 
             bool query_bound_fbo_mem(void*& virt_out, uint32_t& sz_out) {
@@ -4904,63 +5084,10 @@ jobs:
               return true;
             }
 
-            bool ensure_offscreen_out_fbos() {
-              if (out_fbo_inited) return true;
-              for (int s = 0; s < 2; ++s) {
-                p_glGenTextures(1, &out_tex[s]);
-                p_glBindTexture(V_GL_TEXTURE_2D, out_tex[s]);
-                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MIN_FILTER, V_GL_NEAREST);
-                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MAG_FILTER, V_GL_NEAREST);
-                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_S, V_GL_CLAMP_TO_EDGE);
-                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_T, V_GL_CLAMP_TO_EDGE);
-                p_glTexImage2D(V_GL_TEXTURE_2D, 0, int(V_GL_RGB), 320, 256, 0, V_GL_RGB, V_GL_UNSIGNED_SHORT_5_6_5, nullptr);
-
-                p_glGenFramebuffers(1, &out_fbo[s]);
-                p_glBindFramebuffer(V_GL_FRAMEBUFFER, out_fbo[s]);
-                p_glFramebufferTexture2D(V_GL_FRAMEBUFFER, V_GL_COLOR_ATTACHMENT0, V_GL_TEXTURE_2D, out_tex[s], 0);
-                if (p_glCheckFramebufferStatus(V_GL_FRAMEBUFFER) != V_GL_FRAMEBUFFER_COMPLETE) return false;
-                p_glViewport(0, 0, 320, 240);
-                p_glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-                p_glClear(V_GL_COLOR_BUFFER_BIT);
-                p_glFinish();
-                (void)query_bound_fbo_mem(out_virt[s], out_sz[s]);
-                fbo_cleared_blk[s] = true;
-              }
-              if (out_virt[0] && out_virt[1] && out_sz[0] >= 320u * 240u * 2u) {
-                p_glBindFramebuffer(V_GL_FRAMEBUFFER, out_fbo[0]);
-                p_glViewport(0, 0, 320, 240);
-                p_glDisable(V_GL_SCISSOR_TEST);
-                p_glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-                p_glClear(V_GL_COLOR_BUFFER_BIT);
-                p_glEnable(V_GL_SCISSOR_TEST);
-                p_glScissor(4,  0,   1, 1); p_glClearColor(1.0f, 0.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
-                p_glScissor(64, 0,   1, 1); p_glClearColor(0.0f, 1.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
-                p_glScissor(0,  64,  1, 1); p_glClearColor(0.0f, 0.0f, 1.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
-                p_glScissor(0,  239, 1, 1); p_glClearColor(1.0f, 1.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
-                p_glDisable(V_GL_SCISSOR_TEST);
-                p_glFinish();
-
-                const volatile uint16_t* p16 = static_cast<const volatile uint16_t*>(out_virt[0]);
-                const uint32_t max_px = out_sz[0] / 2u;
-                if (max_px >= 320u * 256u && p16[16] == 0xF800u && p16[4096] == 0x07E0u) {
-                  for (unsigned tpr = 5u; tpr <= 8u; ++tpr) {
-                    const uint32_t idx_y64  = vr5_morton_px_index(0u, 64u, tpr);
-                    const uint32_t idx_y239 = vr5_morton_px_index(0u, 239u, tpr);
-                    if (idx_y239 < max_px && p16[idx_y64] == 0x001Fu && p16[idx_y239] == 0xFFE0u) {
-                      out_layout = Vr5OutLayout::Morton64_565;
-                      out_tiles_per_row = tpr;
-                      break;
-                    }
-                  }
-                } else if (p16[4] == 0xF800u && p16[64] == 0x07E0u && p16[239u * 320u] == 0xFFE0u) {
-                  out_layout = Vr5OutLayout::Linear565;
-                }
-                p_glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-                p_glClear(V_GL_COLOR_BUFFER_BIT);
-                p_glFinish();
-              }
-              out_fbo_inited = true;
-              return true;
+            const char* layout_name() const {
+              if (fbo_layout == Vr5Fbo3DLayout::Morton64Rgba32) return "morton64_192K";
+              if (fbo_layout == Vr5Fbo3DLayout::LinearRgba32)   return "linear_192K";
+              return "glReadPixels";
             }
 
             bool ensure_init() {
@@ -5002,12 +5129,10 @@ jobs:
               ok_sym &= sym(h_egl, "eglInitialize", p_eglInitialize);
               ok_sym &= sym(h_egl, "eglBindAPI", p_eglBindAPI);
               ok_sym &= sym(h_egl, "eglChooseConfig", p_eglChooseConfig);
+              (void)sym(h_egl, "eglCreatePbufferSurface", p_eglCreatePbufferSurface);
               ok_sym &= sym(h_egl, "eglCreateWindowSurface", p_eglCreateWindowSurface);
               ok_sym &= sym(h_egl, "eglCreateContext", p_eglCreateContext);
               ok_sym &= sym(h_egl, "eglMakeCurrent", p_eglMakeCurrent);
-              ok_sym &= sym(h_egl, "eglSwapBuffers", p_eglSwapBuffers);
-              (void)sym(h_egl, "eglSwapInterval", p_eglSwapInterval);
-              (void)sym(h_egl, "eglQuerySurface", p_eglQuerySurface);
               (void)sym(h_egl, "eglGetCurrentContext", p_eglGetCurrentContext);
               (void)sym(h_egl, "eglGetCurrentDisplay", p_eglGetCurrentDisplay);
               (void)sym(h_egl, "eglGetCurrentSurface", p_eglGetCurrentSurface);
@@ -5018,9 +5143,14 @@ jobs:
               ok_sym &= sym(h_gles, "glViewport", p_glViewport);
               ok_sym &= sym(h_gles, "glScissor", p_glScissor);
               ok_sym &= sym(h_gles, "glClearColor", p_glClearColor);
+              ok_sym &= sym(h_gles, "glClearDepthf", p_glClearDepthf);
               ok_sym &= sym(h_gles, "glClear", p_glClear);
               ok_sym &= sym(h_gles, "glEnable", p_glEnable);
               ok_sym &= sym(h_gles, "glDisable", p_glDisable);
+              ok_sym &= sym(h_gles, "glDepthFunc", p_glDepthFunc);
+              ok_sym &= sym(h_gles, "glDepthMask", p_glDepthMask);
+              ok_sym &= sym(h_gles, "glBlendFunc", p_glBlendFunc);
+              (void)sym(h_gles, "glBlendFuncSeparate", p_glBlendFuncSeparate);
               ok_sym &= sym(h_gles, "glPixelStorei", p_glPixelStorei);
               ok_sym &= sym(h_gles, "glFlush", p_glFlush);
               ok_sym &= sym(h_gles, "glFinish", p_glFinish);
@@ -5041,6 +5171,7 @@ jobs:
               ok_sym &= sym(h_gles, "glBindBuffer", p_glBindBuffer);
               ok_sym &= sym(h_gles, "glBufferData", p_glBufferData);
               ok_sym &= sym(h_gles, "glEnableVertexAttribArray", p_glEnableVertexAttribArray);
+              (void)sym(h_gles, "glDisableVertexAttribArray", p_glDisableVertexAttribArray);
               ok_sym &= sym(h_gles, "glVertexAttribPointer", p_glVertexAttribPointer);
               ok_sym &= sym(h_gles, "glDrawArrays", p_glDrawArrays);
               ok_sym &= sym(h_gles, "glGenTextures", p_glGenTextures);
@@ -5049,25 +5180,41 @@ jobs:
               ok_sym &= sym(h_gles, "glBindTexture", p_glBindTexture);
               ok_sym &= sym(h_gles, "glTexParameteri", p_glTexParameteri);
               ok_sym &= sym(h_gles, "glTexImage2D", p_glTexImage2D);
-              ok_sym &= sym(h_gles, "glTexSubImage2D", p_glTexSubImage2D);
               ok_sym &= sym(h_gles, "glGenFramebuffers", p_glGenFramebuffers);
-              ok_sym &= sym(h_gles, "glDeleteFramebuffers", p_glDeleteFramebuffers);
               ok_sym &= sym(h_gles, "glBindFramebuffer", p_glBindFramebuffer);
               ok_sym &= sym(h_gles, "glFramebufferTexture2D", p_glFramebufferTexture2D);
               ok_sym &= sym(h_gles, "glCheckFramebufferStatus", p_glCheckFramebufferStatus);
+              ok_sym &= sym(h_gles, "glGenRenderbuffers", p_glGenRenderbuffers);
+              ok_sym &= sym(h_gles, "glBindRenderbuffer", p_glBindRenderbuffer);
+              ok_sym &= sym(h_gles, "glRenderbufferStorage", p_glRenderbufferStorage);
+              ok_sym &= sym(h_gles, "glFramebufferRenderbuffer", p_glFramebufferRenderbuffer);
               if (!ok_sym) {
                 std::snprintf(fail_reason, sizeof fail_reason, "dlsym_missing");
                 return false;
               }
 
-              // Snapshot /dev/fb0 BEFORE libEGL initializes /dev/fb1 on shared MLC Layer 1
-              {
-                const int fd0 = ::open("/dev/fb0", O_RDWR);
-                if (fd0 >= 0) {
-                  if (::ioctl(fd0, FBIOGET_VSCREENINFO, &saved_fb0_var) == 0) have_fb0_var = true;
-                  ::close(fd0);
-                }
+              struct fb_var_screeninfo saved_fb0_var{};
+              bool have_fb0_var = false;
+              const int fd_fb0 = ::open("/dev/fb0", O_RDWR);
+              if (fd_fb0 >= 0 && ::ioctl(fd_fb0, FBIOGET_VSCREENINFO, &saved_fb0_var) == 0) {
+                have_fb0_var = true;
               }
+              auto restore_fb0_mlc = [&]() {
+                if (fd_fb0 >= 0) {
+                  if (have_fb0_var) {
+                    struct fb_var_screeninfo cur0{};
+                    if (::ioctl(fd_fb0, FBIOGET_VSCREENINFO, &cur0) == 0 && cur0.yres_virtual >= saved_fb0_var.yres) {
+                      saved_fb0_var.xoffset = cur0.xoffset;
+                      saved_fb0_var.yoffset = cur0.yoffset;
+                    }
+                    saved_fb0_var.activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE;
+                    (void)::ioctl(fd_fb0, FBIOPUT_VSCREENINFO, &saved_fb0_var);
+                    (void)::ioctl(fd_fb0, FBIOBLANK, FB_BLANK_UNBLANK);
+                    (void)::ioctl(fd_fb0, FBIOPAN_DISPLAY, &saved_fb0_var);
+                  }
+                  ::close(fd_fb0);
+                }
+              };
 
               void* prev_ctx  = p_eglGetCurrentContext ? p_eglGetCurrentContext() : nullptr;
               void* prev_dpy  = (prev_ctx && p_eglGetCurrentDisplay) ? p_eglGetCurrentDisplay() : nullptr;
@@ -5078,537 +5225,605 @@ jobs:
               int maj = 0, min = 0;
               if (!p_eglInitialize(dpy, &maj, &min)) {
                 std::snprintf(fail_reason, sizeof fail_reason, "eglInit_fail");
-                restore_fb0_mlc_locked();
+                restore_fb0_mlc();
                 return false;
               }
               p_eglBindAPI(V_EGL_OPENGL_ES_API);
 
               void* cfg = nullptr;
               int ncfg = 0;
-              const int w_attr565[] = {
-                V_EGL_SURFACE_TYPE, int(V_EGL_WINDOW_BIT),
-                V_EGL_RENDERABLE_TYPE, int(V_EGL_OPENGL_ES2_BIT),
-                V_EGL_RED_SIZE, 5, V_EGL_GREEN_SIZE, 6, V_EGL_BLUE_SIZE, 5,
-                V_EGL_NONE
-              };
-              const int w_attr_any[] = {
-                V_EGL_SURFACE_TYPE, int(V_EGL_WINDOW_BIT),
-                V_EGL_RENDERABLE_TYPE, int(V_EGL_OPENGL_ES2_BIT),
-                V_EGL_NONE
-              };
-              if (p_eglChooseConfig(dpy, w_attr565, &cfg, 1, &ncfg) && ncfg > 0)
-                surf = p_eglCreateWindowSurface(dpy, cfg, nullptr, nullptr);
-              if (!surf && p_eglChooseConfig(dpy, w_attr_any, &cfg, 1, &ncfg) && ncfg > 0)
-                surf = p_eglCreateWindowSurface(dpy, cfg, nullptr, nullptr);
+              if (p_eglCreatePbufferSurface) {
+                const int pb_attr[] = {
+                  V_EGL_SURFACE_TYPE, int(V_EGL_PBUFFER_BIT),
+                  V_EGL_RENDERABLE_TYPE, int(V_EGL_OPENGL_ES2_BIT),
+                  V_EGL_NONE
+                };
+                const int s_attr[] = { V_EGL_WIDTH, 64, V_EGL_HEIGHT, 64, V_EGL_NONE };
+                if (p_eglChooseConfig(dpy, pb_attr, &cfg, 1, &ncfg) && ncfg > 0)
+                  surf = p_eglCreatePbufferSurface(dpy, cfg, s_attr);
+              }
+              if (!surf) {
+                const int w_attr[] = {
+                  V_EGL_SURFACE_TYPE, int(V_EGL_WINDOW_BIT),
+                  V_EGL_RENDERABLE_TYPE, int(V_EGL_OPENGL_ES2_BIT),
+                  V_EGL_NONE
+                };
+                if (p_eglChooseConfig(dpy, w_attr, &cfg, 1, &ncfg) && ncfg > 0)
+                  surf = p_eglCreateWindowSurface(dpy, cfg, nullptr, nullptr);
+                used_win_surf = (surf != nullptr);
+              }
 
               const int ctx_attr[] = { V_EGL_CONTEXT_CLIENT_VERSION, 2, V_EGL_NONE };
               ctx = surf ? p_eglCreateContext(dpy, cfg, nullptr, ctx_attr) : nullptr;
               if (!ctx || !surf || !p_eglMakeCurrent(dpy, surf, surf, ctx)) {
                 std::snprintf(fail_reason, sizeof fail_reason, "eglCtx_fail");
                 if (prev_ctx && prev_dpy) p_eglMakeCurrent(prev_dpy, prev_draw, prev_read, prev_ctx);
-                restore_fb0_mlc_locked();
+                restore_fb0_mlc();
                 return false;
               }
-              if (p_eglSwapInterval) (void)p_eglSwapInterval(dpy, 0);
-              if (p_eglQuerySurface) {
-                int qw = 0, qh = 0;
-                if (p_eglQuerySurface(dpy, surf, V_EGL_WIDTH, &qw) && qw > 0) win_w = qw;
-                if (p_eglQuerySurface(dpy, surf, V_EGL_HEIGHT, &qh) && qh > 0) win_h = qh;
-              }
 
-              // Snapshot /dev/fb1's active MLC configuration right after WindowSurface setup
-              {
-                const int fd1 = ::open("/dev/fb1", O_RDWR);
-                if (fd1 >= 0) {
-                  if (::ioctl(fd1, FBIOGET_VSCREENINFO, &saved_fb1_var) == 0) have_fb1_var = true;
-                  ::close(fd1);
-                }
-              }
-
-              p_glDisable(V_GL_DEPTH_TEST);
               p_glDisable(V_GL_CULL_FACE);
-              p_glDisable(V_GL_BLEND);
               p_glDisable(V_GL_SCISSOR_TEST);
-              p_glPixelStorei(V_GL_UNPACK_ALIGNMENT, 2);
-              p_glPixelStorei(V_GL_PACK_ALIGNMENT, 2);
+              p_glPixelStorei(V_GL_UNPACK_ALIGNMENT, 4);
+              p_glPixelStorei(V_GL_PACK_ALIGNMENT, 4);
 
-              // 1. Auto-calibrate WindowSurface (FBO 0 /dev/fb1) Y-orientation at offset 0 (top-left of LCD)
-              {
-                p_glBindFramebuffer(V_GL_FRAMEBUFFER, 0);
-                p_glViewport(0, 0, win_w, win_h);
-                p_glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+              p_glGenRenderbuffers(1, &fbo_depth_rbo);
+              p_glBindRenderbuffer(V_GL_RENDERBUFFER, fbo_depth_rbo);
+              p_glRenderbufferStorage(V_GL_RENDERBUFFER, V_GL_DEPTH_COMPONENT16, 256, 192);
+
+              p_glGenTextures(1, &fbo_color_tex);
+              p_glBindTexture(V_GL_TEXTURE_2D, fbo_color_tex);
+              p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MIN_FILTER, V_GL_NEAREST);
+              p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MAG_FILTER, V_GL_NEAREST);
+              p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_S, V_GL_CLAMP_TO_EDGE);
+              p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_T, V_GL_CLAMP_TO_EDGE);
+              p_glTexImage2D(V_GL_TEXTURE_2D, 0, int(V_GL_RGBA), 256, 192, 0, V_GL_RGBA, V_GL_UNSIGNED_BYTE, nullptr);
+
+              p_glGenFramebuffers(1, &fbo_3d);
+              p_glBindFramebuffer(V_GL_FRAMEBUFFER, fbo_3d);
+              p_glFramebufferTexture2D(V_GL_FRAMEBUFFER, V_GL_COLOR_ATTACHMENT0, V_GL_TEXTURE_2D, fbo_color_tex, 0);
+              p_glFramebufferRenderbuffer(V_GL_FRAMEBUFFER, V_GL_DEPTH_ATTACHMENT, V_GL_RENDERBUFFER, fbo_depth_rbo);
+              if (p_glCheckFramebufferStatus(V_GL_FRAMEBUFFER) != V_GL_FRAMEBUFFER_COMPLETE) {
+                std::snprintf(fail_reason, sizeof fail_reason, "fbo3d_incomplete");
+                if (prev_ctx && prev_dpy) p_eglMakeCurrent(prev_dpy, prev_draw, prev_read, prev_ctx);
+                restore_fb0_mlc();
+                return false;
+              }
+
+              p_glViewport(0, 0, 256, 192);
+              p_glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+              p_glClearDepthf(1.0f);
+              p_glClear(V_GL_COLOR_BUFFER_BIT | V_GL_DEPTH_BUFFER_BIT);
+              p_glFinish();
+              (void)query_bound_fbo_mem(fbo_virt, fbo_sz);
+
+              if (fbo_virt && fbo_sz >= 256u * 192u * 4u) {
+                p_glDisable(V_GL_SCISSOR_TEST);
+                p_glClearColor(1.0f, 0.502f, 0.251f, 0.753f);
+                p_glClear(V_GL_COLOR_BUFFER_BIT);
+                p_glFinish();
+                const uint32_t cword = *static_cast<const volatile uint32_t*>(fbo_virt);
+                auto match_byte = [&](int target, unsigned fallback) -> unsigned {
+                  unsigned best_sh = fallback;
+                  int best_err = 999;
+                  for (unsigned sh = 0u; sh <= 24u; sh += 8u) {
+                    const int b = int((cword >> sh) & 0xFFu);
+                    const int err = (b > target) ? (b - target) : (target - b);
+                    if (err < best_err) { best_err = err; best_sh = sh; }
+                  }
+                  return best_sh;
+                };
+                r_shift = match_byte(255, 0u);
+                g_shift = match_byte(128, 8u);
+                b_shift = match_byte(64,  16u);
+                a_shift = match_byte(192, 24u);
+                fast_abgr32 = (r_shift == 0u && g_shift == 8u && b_shift == 16u && a_shift == 24u);
+
+                const uint32_t m_red = 0xFFu << r_shift;
+                const uint32_t m_grn = 0xFFu << g_shift;
+                const uint32_t m_blu = 0xFFu << b_shift;
+
+                p_glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
                 p_glClear(V_GL_COLOR_BUFFER_BIT);
                 p_glEnable(V_GL_SCISSOR_TEST);
-                p_glScissor(0, 0,          16, 16); p_glClearColor(1.0f, 0.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
-                p_glScissor(0, win_h - 16, 16, 16); p_glClearColor(0.0f, 0.0f, 1.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
+                p_glScissor(4,  0,   1, 1); p_glClearColor(1.0f, 0.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
+                p_glScissor(64, 0,   1, 1); p_glClearColor(0.0f, 1.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
+                p_glScissor(0,  64,  1, 1); p_glClearColor(0.0f, 0.0f, 1.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
+                p_glScissor(0,  191, 1, 1); p_glClearColor(1.0f, 1.0f, 0.0f, 1.0f); p_glClear(V_GL_COLOR_BUFFER_BIT);
                 p_glDisable(V_GL_SCISSOR_TEST);
                 p_glFinish();
 
-                void* w_virt = nullptr;
-                uint32_t w_sz = 0u;
-                bool detected = false;
-                auto inspect_top_px = [&](const void* ptr) -> bool {
-                  const uint16_t v16 = *static_cast<const volatile uint16_t*>(ptr);
-                  const uint32_t v32 = *static_cast<const volatile uint32_t*>(ptr) & 0x00FFFFFFu;
-                  if (v16 == 0x001Fu || v32 == 0x000000FFu) { win_y_flip_auto = true;  return true; }
-                  if (v16 == 0xF800u || v32 == 0x00FF0000u) { win_y_flip_auto = false; return true; }
-                  return false;
-                };
-                if (query_bound_fbo_mem(w_virt, w_sz) && w_virt && w_sz >= 64u) {
-                  detected = inspect_top_px(w_virt);
-                }
-                if (!detected) {
-                  const int fd1 = ::open("/dev/fb1", O_RDONLY);
-                  if (fd1 >= 0) {
-                    struct fb_fix_screeninfo fix1{};
-                    if (::ioctl(fd1, FBIOGET_FSCREENINFO, &fix1) == 0 && fix1.smem_len >= uint32_t(win_h) * fix1.line_length) {
-                      void* mp = ::mmap(nullptr, fix1.smem_len, PROT_READ, MAP_SHARED, fd1, 0);
-                      if (mp != MAP_FAILED) {
-                        if (!inspect_top_px(mp)) {
-                          const size_t page2_off = size_t(win_h) * size_t(fix1.line_length);
-                          if (page2_off + 64u <= fix1.smem_len)
-                            (void)inspect_top_px(static_cast<const uint8_t*>(mp) + page2_off);
-                        }
-                        ::munmap(mp, fix1.smem_len);
-                      }
+                const volatile uint32_t* p32 = static_cast<const volatile uint32_t*>(fbo_virt);
+                const uint32_t max_px = fbo_sz / 4u;
+                if ((p32[16] & m_red) == m_red && (p32[4096] & m_grn) == m_grn) {
+                  for (unsigned tpr = 4u; tpr <= 8u; ++tpr) {
+                    const uint32_t idx_y64  = vr5_morton_px_index(0u, 64u, tpr);
+                    const uint32_t idx_y191 = vr5_morton_px_index(0u, 191u, tpr);
+                    if (idx_y191 < max_px && (p32[idx_y64] & m_blu) == m_blu &&
+                        (p32[idx_y191] & (m_red | m_grn)) == (m_red | m_grn)) {
+                      fbo_layout = Vr5Fbo3DLayout::Morton64Rgba32;
+                      fbo_tiles_per_row = tpr;
+                      fbo_y_inverted = false;
+                      break;
                     }
-                    ::close(fd1);
                   }
+                } else if ((p32[4] & m_red) == m_red && (p32[64] & m_grn) == m_grn &&
+                           (p32[191u * 256u] & (m_red | m_grn)) == (m_red | m_grn)) {
+                  fbo_layout = Vr5Fbo3DLayout::LinearRgba32;
+                  fbo_y_inverted = false;
                 }
-                p_glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-                p_glClear(V_GL_COLOR_BUFFER_BIT);
-                p_glFinish();
+              }
+              if (fbo_layout == Vr5Fbo3DLayout::GlReadPixels) {
+                readback_scratch.resize(256 * 192);
               }
 
-              // 2. Compile ONLY the verified 0-branch RGBA Inline ASM Copy Shader at boot (<20ms from persistent vr5_cache!)
-              const char* vs_copy =
-                  "attribute vec2 a_pos;\n"
-                  "attribute mediump vec2 a_uv;\n"
+              const char* vs_3d_src =
+                  "attribute highp vec4 a_pos;\n"
+                  "attribute lowp  vec4 a_col;\n"
+                  "attribute highp vec2 a_uv;\n"
+                  "varying lowp    vec4 v_col;\n"
                   "varying mediump vec2 v_uv;\n"
                   "void main() {\n"
-                  "  gl_Position = vec4(a_pos, 0.0, 1.0);\n"
-                  "  v_uv = a_uv;\n"
+                  "  highp float wc = a_pos.w;\n"
+                  "  gl_Position = vec4(a_pos.xyz * wc, wc);\n"
+                  "  v_col = a_col;\n"
+                  "  v_uv  = a_uv * (1.0 / 4096.0);\n"
                   "}\n";
-              const char* fs_copy_asm_rgba =
+
+              int vs_ok = 0;
+              const unsigned vs_3d = p_glCreateShader(V_GL_VERTEX_SHADER);
+              p_glShaderSource(vs_3d, 1, &vs_3d_src, nullptr);
+              p_glCompileShader(vs_3d);
+              p_glGetShaderiv(vs_3d, V_GL_COMPILE_STATUS, &vs_ok);
+              if (!vs_ok) {
+                std::snprintf(fail_reason, sizeof fail_reason, "vs3d_compile");
+                if (prev_ctx && prev_dpy) p_eglMakeCurrent(prev_dpy, prev_draw, prev_read, prev_ctx);
+                restore_fb0_mlc();
+                return false;
+              }
+
+              const char* fs_gouraud =
+                  "precision lowp float;\n"
+                  "varying lowp vec4 v_col;\n"
+                  "void main() { gl_FragColor = v_col; }\n";
+
+              const char* fs_tex_opaque_asm =
                   "#extension vendor_mode:enable\n"
                   "precision lowp float;\n"
+                  "varying lowp vec4 v_col;\n"
                   "varying mediump vec2 v_uv;\n"
                   "void main() {\n"
                   "  int raw;\n"
                   "  float bias = 1.0;\n"
                   "  __asm__(\"tex.bias.stall 0, %0, %1, %2, %3\" : \"=r\"(raw) : \"f\"(v_uv.x), \"f\"(v_uv.y), \"f\"(bias));\n"
+                  "  float r, g, b;\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(b) : \"r\"(raw >> 8));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(g) : \"r\"(raw >> 16));\n"
+                  "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(r) : \"r\"(raw >> 24));\n"
+                  "  gl_FragColor = vec4(r, g, b, 1.0) * v_col;\n"
+                  "}\n";
+
+              const char* fs_tex_opaque_glsl =
+                  "precision lowp float;\n"
+                  "uniform sampler2D u_tex;\n"
+                  "varying lowp vec4 v_col;\n"
+                  "varying mediump vec2 v_uv;\n"
+                  "void main() {\n"
+                  "  lowp vec4 t = texture2D(u_tex, v_uv);\n"
+                  "  gl_FragColor = vec4(t.rgb, 1.0) * v_col;\n"
+                  "}\n";
+
+              const char* fs_tex_alpha_asm =
+                  "#extension vendor_mode:enable\n"
+                  "precision lowp float;\n"
+                  "varying lowp vec4 v_col;\n"
+                  "varying mediump vec2 v_uv;\n"
+                  "void main() {\n"
+                  "  int raw;\n"
+                  "  float bias = 1.0;\n"
+                  "  __asm__(\"tex.bias.stall 0, %0, %1, %2, %3\" : \"=r\"(raw) : \"f\"(v_uv.x), \"f\"(v_uv.y), \"f\"(bias));\n"
+                  "  if ((raw & 255) <= 4) discard;\n"
                   "  float r, g, b, a;\n"
                   "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(a) : \"r\"(raw));\n"
                   "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(b) : \"r\"(raw >> 8));\n"
                   "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(g) : \"r\"(raw >> 16));\n"
                   "  __asm__(\"cvt.f32.u8.normalize.stall %0, %1\" : \"=f\"(r) : \"r\"(raw >> 24));\n"
-                  "  gl_FragColor = vec4(r, g, b, a);\n"
+                  "  gl_FragColor = vec4(r, g, b, a) * v_col;\n"
                   "}\n";
-              prog_copy = compile_prog(vs_copy, fs_copy_asm_rgba);
-              if (prog_copy) {
-                has_asm_copy = true;
-              } else {
-                const char* fs_copy_glsl =
-                    "precision mediump float;\n"
-                    "varying mediump vec2 v_uv;\n"
-                    "uniform sampler2D u_tex;\n"
-                    "void main() { gl_FragColor = texture2D(u_tex, v_uv); }\n";
-                prog_copy = compile_prog(vs_copy, fs_copy_glsl);
-                has_asm_copy = false;
-              }
-              if (!prog_copy) {
-                std::snprintf(fail_reason, sizeof fail_reason, "shader_compile");
-                if (prev_ctx && prev_dpy) p_eglMakeCurrent(prev_dpy, prev_draw, prev_read, prev_ctx);
-                restore_fb0_mlc_locked();
-                return false;
-              }
 
-              // 3. Static Quad VBO:
-              //    Vertices 0..17  = non-flipped Y (for offscreen Texture FBOs)
-              //    Vertices 18..35 = top-down Y-flipped (for WindowSurface FBO 0 where y=+1 is top of LCD)
-              struct QuadVtx { float x, y, u, v; };
-              static const QuadVtx qv[36] = {
-                // [0..5] Offscreen FBO Single 320x240
-                {-1.0f, -1.0f, 0.0f, 0.0f}, { 1.0f, -1.0f, 1.0f, 0.0f}, {-1.0f,  1.0f, 0.0f, 1.0f},
-                { 1.0f, -1.0f, 1.0f, 0.0f}, { 1.0f,  1.0f, 1.0f, 1.0f}, {-1.0f,  1.0f, 0.0f, 1.0f},
-                // [6..11] Offscreen FBO Stacked Top
-                {-0.5f, -1.0f, 0.0f, 0.0f}, { 0.5f, -1.0f, 1.0f, 0.0f}, {-0.5f,  0.0f, 0.0f, 1.0f},
-                { 0.5f, -1.0f, 1.0f, 0.0f}, { 0.5f,  0.0f, 1.0f, 0.0f}, {-0.5f,  0.0f, 0.0f, 1.0f},
-                // [12..17] Offscreen FBO Stacked Bottom
-                {-0.5f,  0.0f, 0.0f, 0.0f}, { 0.5f,  0.0f, 1.0f, 0.0f}, {-0.5f,  1.0f, 0.0f, 1.0f},
-                { 0.5f,  0.0f, 1.0f, 0.0f}, { 0.5f,  1.0f, 1.0f, 1.0f}, {-0.5f,  1.0f, 0.0f, 1.0f},
+              const char* fs_tex_alpha_glsl =
+                  "precision mediump float;\n"
+                  "uniform sampler2D u_tex;\n"
+                  "varying lowp vec4 v_col;\n"
+                  "varying mediump vec2 v_uv;\n"
+                  "void main() {\n"
+                  "  lowp vec4 t = texture2D(u_tex, v_uv);\n"
+                  "  if (t.a <= 0.02) discard;\n"
+                  "  gl_FragColor = t * v_col;\n"
+                  "}\n";
 
-                // [18..23] WindowSurface (FBO 0) Y-Flipped Single 320x240 (y=+1 -> v=0 NDS top)
-                {-1.0f, -1.0f, 0.0f, 1.0f}, { 1.0f, -1.0f, 1.0f, 1.0f}, {-1.0f,  1.0f, 0.0f, 0.0f},
-                { 1.0f, -1.0f, 1.0f, 1.0f}, { 1.0f,  1.0f, 1.0f, 0.0f}, {-1.0f,  1.0f, 0.0f, 0.0f},
-                // [24..29] WindowSurface (FBO 0) Y-Flipped Stacked Top (upper LCD y in [0..+1], y=+1 -> v=0)
-                {-0.5f,  0.0f, 0.0f, 1.0f}, { 0.5f,  0.0f, 1.0f, 1.0f}, {-0.5f,  1.0f, 0.0f, 0.0f},
-                { 0.5f,  0.0f, 1.0f, 1.0f}, { 0.5f,  1.0f, 1.0f, 0.0f}, {-0.5f,  1.0f, 0.0f, 0.0f},
-                // [30..35] WindowSurface (FBO 0) Y-Flipped Stacked Bottom (lower LCD y in [-1..0], y=0 -> v=0)
-                {-0.5f, -1.0f, 0.0f, 1.0f}, { 0.5f, -1.0f, 1.0f, 1.0f}, {-0.5f,  0.0f, 0.0f, 0.0f},
-                { 0.5f, -1.0f, 1.0f, 1.0f}, { 0.5f,  0.0f, 1.0f, 0.0f}, {-0.5f,  0.0f, 0.0f, 0.0f},
-              };
-              p_glGenBuffers(1, &vbo_quads);
-              p_glBindBuffer(V_GL_ARRAY_BUFFER, vbo_quads);
-              p_glBufferData(V_GL_ARRAY_BUFFER, sizeof(qv), qv, V_GL_STATIC_DRAW);
-              p_glEnableVertexAttribArray(0);
-              p_glEnableVertexAttribArray(1);
-              p_glVertexAttribPointer(0, 2, V_GL_FLOAT, 0, sizeof(QuadVtx), reinterpret_cast<const void*>(0));
-              p_glVertexAttribPointer(1, 2, V_GL_FLOAT, 0, sizeof(QuadVtx), reinterpret_cast<const void*>(8));
+              const char* fs_tex_decal_glsl =
+                  "precision lowp float;\n"
+                  "uniform sampler2D u_tex;\n"
+                  "varying lowp vec4 v_col;\n"
+                  "varying mediump vec2 v_uv;\n"
+                  "void main() {\n"
+                  "  lowp vec4 t = texture2D(u_tex, v_uv);\n"
+                  "  gl_FragColor = vec4(mix(v_col.rgb, t.rgb, t.a), v_col.a);\n"
+                  "}\n";
 
-              // 4. Allocate Double-Buffered 256x192 RGB565 Input Textures & Resolve Direct EGL::Memory Pointers
-              unsigned probe_fbo = 0u, test_tex = 0u;
-              p_glGenFramebuffers(1, &probe_fbo);
-              p_glBindFramebuffer(V_GL_FRAMEBUFFER, probe_fbo);
-              bool all_tex_mem = true;
-              for (int s = 0; s < 2; ++s) {
-                for (int e = 0; e < 2; ++e) {
-                  p_glGenTextures(1, &src_tex[s][e]);
-                  p_glBindTexture(V_GL_TEXTURE_2D, src_tex[s][e]);
-                  p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MIN_FILTER, V_GL_LINEAR);
-                  p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MAG_FILTER, V_GL_LINEAR);
-                  p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_S, V_GL_CLAMP_TO_EDGE);
-                  p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_T, V_GL_CLAMP_TO_EDGE);
-                  src_filt[s][e] = V_GL_LINEAR;
-                  p_glTexImage2D(V_GL_TEXTURE_2D, 0, int(V_GL_RGB), 256, 192, 0, V_GL_RGB, V_GL_UNSIGNED_SHORT_5_6_5, nullptr);
+              progs[0] = link_3d_prog(vs_3d, fs_gouraud);
+              const unsigned p_opq_asm  = link_3d_prog(vs_3d, fs_tex_opaque_asm);
+              const unsigned p_opq_glsl = link_3d_prog(vs_3d, fs_tex_opaque_glsl);
+              const unsigned p_alp_asm  = link_3d_prog(vs_3d, fs_tex_alpha_asm);
+              const unsigned p_alp_glsl = link_3d_prog(vs_3d, fs_tex_alpha_glsl);
+              progs[3] = link_3d_prog(vs_3d, fs_tex_decal_glsl);
 
-                  p_glFramebufferTexture2D(V_GL_FRAMEBUFFER, V_GL_COLOR_ATTACHMENT0, V_GL_TEXTURE_2D, src_tex[s][e], 0);
-                  if (p_glCheckFramebufferStatus(V_GL_FRAMEBUFFER) == V_GL_FRAMEBUFFER_COMPLETE) {
-                    p_glViewport(0, 0, 256, 192);
-                    p_glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-                    p_glClear(V_GL_COLOR_BUFFER_BIT);
-                    p_glFinish();
-                    if (!query_bound_fbo_mem(src_virt[s][e], src_sz[s][e]) || src_sz[s][e] < 256u * 192u * 2u)
-                      all_tex_mem = false;
-                  } else {
-                    all_tex_mem = false;
-                  }
-                }
-              }
+              p_glGenBuffers(1, &vbo_3d);
+              p_glBindBuffer(V_GL_ARRAY_BUFFER, vbo_3d);
+              vbo_cap_bytes = 6144u * sizeof(LeapVr5Vtx);
+              p_glBufferData(V_GL_ARRAY_BUFFER, static_cast<intptr_t>(vbo_cap_bytes), nullptr, V_GL_DYNAMIC_DRAW);
 
-              // 5. Tiny 64x64 Red+Green Split Self-Test (freed immediately -> saves 320 KB VMEM in DirectFb1 mode!)
+              unsigned test_tex = 0u;
               p_glGenTextures(1, &test_tex);
+              p_glActiveTexture(V_GL_TEXTURE0);
               p_glBindTexture(V_GL_TEXTURE_2D, test_tex);
               p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MIN_FILTER, V_GL_NEAREST);
               p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MAG_FILTER, V_GL_NEAREST);
-              p_glTexImage2D(V_GL_TEXTURE_2D, 0, int(V_GL_RGB), 64, 64, 0, V_GL_RGB, V_GL_UNSIGNED_SHORT_5_6_5, nullptr);
-              p_glFramebufferTexture2D(V_GL_FRAMEBUFFER, V_GL_COLOR_ATTACHMENT0, V_GL_TEXTURE_2D, test_tex, 0);
-              if (all_tex_mem && p_glCheckFramebufferStatus(V_GL_FRAMEBUFFER) == V_GL_FRAMEBUFFER_COMPLETE) {
-                std::vector<uint32_t> rg_src(256 * 192);
-                for (unsigned y = 0; y < 192u; ++y)
-                  for (unsigned x = 0; x < 256u; ++x)
-                    rg_src[y * 256u + x] = (x < 128u) ? 0x00FF0000u : 0x0000FF00u;
-                vr5_swizzle_256x192_xrgb_to_morton565(src_virt[0][0], rg_src.data());
-                p_glViewport(0, 0, 64, 64);
-                p_glUseProgram(prog_copy);
-                p_glActiveTexture(V_GL_TEXTURE0);
-                p_glBindTexture(V_GL_TEXTURE_2D, src_tex[0][0]);
-                p_glBindBuffer(V_GL_ARRAY_BUFFER, vbo_quads);
+              p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_S, V_GL_CLAMP_TO_EDGE);
+              p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_T, V_GL_CLAMP_TO_EDGE);
+              const uint32_t rg_tex[8 * 8] = {
+                0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u,
+                0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u,
+                0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u,
+                0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u,
+                0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u,
+                0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u,
+                0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u,
+                0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u, 0x0000FF00u,
+              };
+              p_glTexImage2D(V_GL_TEXTURE_2D, 0, int(V_GL_RGBA), 8, 8, 0, V_GL_RGBA, V_GL_UNSIGNED_BYTE, rg_tex);
+
+              static const LeapVr5Vtx qtest[6] = {
+                {-32767, -32767, 0, 32767, 255, 255, 255, 255,    0,    0},
+                { 32767, -32767, 0, 32767, 255, 255, 255, 255, 4096,    0},
+                {-32767,  32767, 0, 32767, 255, 255, 255, 255,    0, 4096},
+                { 32767, -32767, 0, 32767, 255, 255, 255, 255, 4096,    0},
+                { 32767,  32767, 0, 32767, 255, 255, 255, 255, 4096, 4096},
+                {-32767,  32767, 0, 32767, 255, 255, 255, 255,    0, 4096},
+              };
+              p_glBufferData(V_GL_ARRAY_BUFFER, sizeof(qtest), qtest, V_GL_DYNAMIC_DRAW);
+              p_glEnableVertexAttribArray(0);
+              p_glEnableVertexAttribArray(1);
+              p_glEnableVertexAttribArray(2);
+              p_glVertexAttribPointer(0, 4, V_GL_SHORT,         1, sizeof(LeapVr5Vtx), reinterpret_cast<const void*>(0));
+              p_glVertexAttribPointer(1, 4, V_GL_UNSIGNED_BYTE, 1, sizeof(LeapVr5Vtx), reinterpret_cast<const void*>(8));
+              p_glVertexAttribPointer(2, 2, V_GL_SHORT,         0, sizeof(LeapVr5Vtx), reinterpret_cast<const void*>(12));
+
+              auto verify_shader = [&](unsigned pr, bool check_discard) -> bool {
+                if (!pr) return false;
+                p_glBindFramebuffer(V_GL_FRAMEBUFFER, fbo_3d);
+                p_glViewport(0, 0, 256, 192);
+                p_glDisable(V_GL_DEPTH_TEST);
+                p_glDisable(V_GL_BLEND);
+                p_glClearColor(0.0f, 0.0f, 1.0f, 0.0f);
+                p_glClear(V_GL_COLOR_BUFFER_BIT);
+                p_glUseProgram(pr);
+                p_glBindTexture(V_GL_TEXTURE_2D, test_tex);
                 p_glDrawArrays(V_GL_TRIANGLES, 0, 6);
                 p_glFinish();
-                uint16_t pl = 0u, pr = 0u;
-                p_glReadPixels(16, 32, 1, 1, V_GL_RGB, V_GL_UNSIGNED_SHORT_5_6_5, &pl);
-                p_glReadPixels(48, 32, 1, 1, V_GL_RGB, V_GL_UNSIGNED_SHORT_5_6_5, &pr);
-                if (pl == 0xF800u && pr == 0x07E0u) direct_tex_ok = true;
-              }
-              p_glFramebufferTexture2D(V_GL_FRAMEBUFFER, V_GL_COLOR_ATTACHMENT0, V_GL_TEXTURE_2D, 0, 0);
-              p_glBindFramebuffer(V_GL_FRAMEBUFFER, 0);
-              p_glDeleteFramebuffers(1, &probe_fbo);
-              if (p_glDeleteTextures && test_tex) p_glDeleteTextures(1, &test_tex);
-              if (!direct_tex_ok) stage565.resize(256 * 192);
+                uint8_t pl[4] = {}, pr_px[4] = {};
+                p_glReadPixels(64,  96, 1, 1, V_GL_RGBA, V_GL_UNSIGNED_BYTE, pl);
+                p_glReadPixels(192, 96, 1, 1, V_GL_RGBA, V_GL_UNSIGNED_BYTE, pr_px);
+                const bool left_is_red = (pl[0] > 200u && pl[1] < 40u && pl[2] < 40u);
+                const bool right_ok    = !check_discard || (pr_px[2] > 200u && pr_px[1] < 40u && pr_px[3] < 40u);
+                return left_is_red && right_ok;
+              };
 
-              cur_slot = 0u;
-              slot_inflight[0] = slot_inflight[1] = false;
-              slot_ready[0]    = slot_ready[1]    = false;
-              win_clear_rem    = 3u;
+              if (verify_shader(p_opq_asm, false)) { progs[1] = p_opq_asm;  has_asm_opaque = true; }
+              else                                 { progs[1] = p_opq_glsl; has_asm_opaque = false; }
+
+              if (verify_shader(p_alp_asm, true))  { progs[2] = p_alp_asm;  has_asm_alpha = true; }
+              else                                 { progs[2] = p_alp_glsl; has_asm_alpha = false; }
+
+              if (!progs[3]) progs[3] = progs[2];
+              if (p_glDeleteTextures && test_tex) p_glDeleteTextures(1, &test_tex);
+
+              if (!progs[0] || !progs[1] || !progs[2]) {
+                std::snprintf(fail_reason, sizeof fail_reason, "prog3d_link_fail");
+                if (prev_ctx && prev_dpy) p_eglMakeCurrent(prev_dpy, prev_draw, prev_read, prev_ctx);
+                restore_fb0_mlc();
+                return false;
+              }
+
+              p_glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+              p_glClearDepthf(1.0f);
+              p_glClear(V_GL_COLOR_BUFFER_BIT | V_GL_DEPTH_BUFFER_BIT);
+              p_glFinish();
+
+              std::memset(tex_wrap_cache, 0xFF, sizeof tex_wrap_cache);
               std::snprintf(fail_reason, sizeof fail_reason, "ok");
               ready = true;
               vr5_init_ms_logged = unsigned((now_us() - t_init0 + 500ULL) / 1000ULL);
               if (prev_ctx && prev_dpy) p_eglMakeCurrent(prev_dpy, prev_draw, prev_read, prev_ctx);
-              restore_fb0_mlc_locked();
+              restore_fb0_mlc();
               return true;
             }
 
-            void invalidate_pipeline() {
-              if (!ready) return;
-              CtxGuard cg(*this);
-              if (slot_inflight[0] || slot_inflight[1]) p_glFinish();
-              slot_inflight[0] = slot_inflight[1] = false;
-              slot_ready[0]    = slot_ready[1]    = false;
-              fbo_cleared_blk[0] = fbo_cleared_blk[1] = false;
-              win_clear_rem = 3u;
+            void queue_delete_tex(unsigned tex_id) {
+              if (!tex_id) return;
+              pthread_mutex_lock(&del_mtx);
+              pending_del_tex.push_back(tex_id);
+              pthread_mutex_unlock(&del_mtx);
             }
 
-            void upload_screen_tex(unsigned slot, unsigned eye, const uint32_t* src_xrgb, int want_filter) {
-              p_glActiveTexture(V_GL_TEXTURE0);
-              p_glBindTexture(V_GL_TEXTURE_2D, src_tex[slot][eye]);
-              if (src_filt[slot][eye] != want_filter) {
-                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MIN_FILTER, want_filter);
-                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MAG_FILTER, want_filter);
-                src_filt[slot][eye] = want_filter;
-              }
-              if (direct_tex_ok) {
-                vr5_swizzle_256x192_xrgb_to_morton565(src_virt[slot][eye], src_xrgb);
-              } else {
-                if (stage565.size() < 256u * 192u) stage565.resize(256 * 192);
-                vr5_convert_256x192_xrgb_to_lin565(stage565.data(), src_xrgb);
-                p_glTexSubImage2D(V_GL_TEXTURE_2D, 0, 0, 0, 256, 192, V_GL_RGB, V_GL_UNSIGNED_SHORT_5_6_5, stage565.data());
+            void drain_deleted_textures_locked_ctx() {
+              if (!p_glDeleteTextures) return;
+              std::vector<unsigned> local;
+              pthread_mutex_lock(&del_mtx);
+              if (!pending_del_tex.empty()) local.swap(pending_del_tex);
+              pthread_mutex_unlock(&del_mtx);
+              for (unsigned tid : local) {
+                tex_wrap_cache[tid & 2047u] = 0xFFu;
+                p_glDeleteTextures(1, &tid);
               }
             }
 
-            void readback_slot(unsigned slot, uint16_t* dst, bool stacked) {
-              if (out_layout == Vr5OutLayout::Morton64_565) {
-                vr5_unswizzle_320x240_morton565_cols(dst, out_virt[slot], out_tiles_per_row, stacked ? 1u : 0u, stacked ? 4u : 5u);
-              } else if (out_layout == Vr5OutLayout::Linear565) {
-                vr5_vfp_burst_memcpy(dst, out_virt[slot], 320u * 240u * 2u);
-              } else {
-                p_glBindFramebuffer(V_GL_FRAMEBUFFER, out_fbo[slot]);
-                p_glReadPixels(0, 0, 320, 240, V_GL_RGB, V_GL_UNSIGNED_SHORT_5_6_5, dst);
-              }
-            }
-
-            // Zero-Readback Direct-Scanout Path (/dev/fb1 WindowSurface + eglSwapBuffers -> rb = 0 ms, vcb = 0 ms!)
-            bool present_direct_fb1(Vr5Mode mode, bool stacked,
-                                    const uint32_t* fb_primary, const uint32_t* fb_secondary,
-                                    bool do_1hz_gpu_probe,
-                                    uint64_t& out_arm_us) {
-              ensure_watchdog_started();
-              const bool use_sharp = (!stacked) && (mode == Vr5Mode::SharpFb1);
-              const int  want_filt = (mode == Vr5Mode::NearestFb1) ? V_GL_NEAREST : V_GL_LINEAR;
-              const unsigned prog  = use_sharp ? get_sharp_prog() : prog_copy;
-              const unsigned s_cur = cur_slot;
-              cur_slot ^= 1u;
-
-              uint64_t wt_us = 0;
-              const uint64_t min_gap_us = use_sharp ? 11000ULL : 4000ULL;
-              if (slot_inflight[s_cur] && (now_us() - slot_kick_us[s_cur]) < min_gap_us) {
-                const uint64_t tw0 = now_us();
-                p_glFinish();
-                wt_us += (now_us() - tw0);
-                slot_inflight[0] = slot_inflight[1] = false;
-              }
-
+            unsigned upload_or_update_tex(unsigned cur_id, unsigned w, unsigned h, bool /*transparent*/, const uint32_t* ds_texels) {
+              if (!ensure_init() || !ds_texels || w == 0u || h == 0u) return 0u;
               const uint64_t t0 = now_us();
-              upload_screen_tex(s_cur, 0u, fb_primary, want_filt);
-              if (stacked) upload_screen_tex(s_cur, 1u, fb_secondary, want_filt);
-              const uint64_t t1 = now_us();
-              const uint64_t up_us = (t1 - t0);
+              CtxGuard ctx_guard(*this);
+              drain_deleted_textures_locked_ctx();
 
-              const bool need_mlc_claim = !fb1_owns_mlc.load(std::memory_order_acquire);
-              if (stacked != prev_win_stacked || (need_mlc_claim && stacked)) {
-                prev_win_stacked = stacked;
-                if (stacked) win_clear_rem = 3u;
-              }
-
-              p_glBindFramebuffer(V_GL_FRAMEBUFFER, 0);
-              p_glViewport(0, 0, win_w, win_h);
-              if (stacked && win_clear_rem > 0u) {
-                p_glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-                p_glClear(V_GL_COLOR_BUFFER_BIT);
-                --win_clear_rem;
-              }
-
-              const bool eff_yflip = (cfg_vr5_yflip_opt == 1) ? true : (cfg_vr5_yflip_opt == 0) ? false : win_y_flip_auto;
-              const int base_v = eff_yflip ? 18 : 0;
-
-              p_glUseProgram(prog);
-              p_glBindBuffer(V_GL_ARRAY_BUFFER, vbo_quads);
-              p_glEnableVertexAttribArray(0);
-              p_glEnableVertexAttribArray(1);
-              p_glVertexAttribPointer(0, 2, V_GL_FLOAT, 0, 16, reinterpret_cast<const void*>(0));
-              p_glVertexAttribPointer(1, 2, V_GL_FLOAT, 0, 16, reinterpret_cast<const void*>(8));
-              p_glActiveTexture(V_GL_TEXTURE0);
-
-              if (!stacked) {
-                p_glBindTexture(V_GL_TEXTURE_2D, src_tex[s_cur][0]);
-                p_glDrawArrays(V_GL_TRIANGLES, base_v + 0, 6);
+              unsigned tid = cur_id;
+              if (tid == 0u) {
+                p_glGenTextures(1, &tid);
+                if (tid == 0u) return 0u;
+                p_glActiveTexture(V_GL_TEXTURE0);
+                p_glBindTexture(V_GL_TEXTURE_2D, tid);
+                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MIN_FILTER, V_GL_NEAREST);
+                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MAG_FILTER, V_GL_NEAREST);
+                tex_wrap_cache[tid & 2047u] = 0xFFu;
               } else {
-                p_glBindTexture(V_GL_TEXTURE_2D, src_tex[s_cur][0]);
-                p_glDrawArrays(V_GL_TRIANGLES, base_v + 6, 6);
-                p_glBindTexture(V_GL_TEXTURE_2D, src_tex[s_cur][1]);
-                p_glDrawArrays(V_GL_TRIANGLES, base_v + 12, 6);
+                p_glActiveTexture(V_GL_TEXTURE0);
+                p_glBindTexture(V_GL_TEXTURE_2D, tid);
               }
 
-              uint64_t kk_us = 0;
-              if (need_mlc_claim) {
-                p_glFinish();
-                const uint64_t t_fin = now_us();
-                last_gpu_1f_us = (t_fin > t1) ? (t_fin - t1) : 1700ULL;
-                pthread_mutex_lock(&mlc_mtx);
-                activate_fb1_mlc_locked();
-                fb1_owns_mlc.store(true, std::memory_order_release);
-                pthread_mutex_unlock(&mlc_mtx);
-                p_eglSwapBuffers(dpy, surf);
-                slot_inflight[s_cur] = false;
-                kk_us = now_us() - t1;
-              } else if (do_1hz_gpu_probe) {
-                p_glFlush();
-                const uint64_t tg0 = now_us();
-                p_glFinish();
-                last_gpu_1f_us = now_us() - tg0;
-                const uint64_t ts0 = now_us();
-                p_eglSwapBuffers(dpy, surf);
-                kk_us = (tg0 - t1) + (now_us() - ts0);
-                slot_inflight[0] = slot_inflight[1] = false;
-              } else {
-                p_eglSwapBuffers(dpy, surf);
-                const uint64_t t2 = now_us();
-                kk_us = (t2 - t1);
-                slot_inflight[s_cur] = true;
-                slot_kick_us[s_cur]  = t2;
+              const size_t npx = size_t(w) * size_t(h);
+              if (tex_upload_scratch.size() < npx) tex_upload_scratch.resize(npx);
+              uint32_t* dst = tex_upload_scratch.data();
+              for (size_t i = 0; i < npx; ++i) {
+                const uint32_t pk = ds_texels[i];
+                const uint32_t a5 = (pk >> 16) & 0x1Fu;
+                if (a5 == 0u) {
+                  dst[i] = 0u;
+                } else {
+                  const uint32_t r5 = pk & 0x1Fu;
+                  const uint32_t g5 = (pk >> 5) & 0x1Fu;
+                  const uint32_t b5 = (pk >> 10) & 0x1Fu;
+                  const uint32_t r8 = (r5 << 3) | (r5 >> 2);
+                  const uint32_t g8 = (g5 << 3) | (g5 >> 2);
+                  const uint32_t b8 = (b5 << 3) | (b5 >> 2);
+                  const uint32_t a8 = (a5 << 3) | (a5 >> 2);
+                  dst[i] = r8 | (g8 << 8) | (b8 << 16) | (a8 << 24);
+                }
               }
-
-              t_vr5_up_us += up_us;
-              t_vr5_kk_us += kk_us;
-              t_vr5_wt_us += wt_us;
-              out_arm_us   = up_us + kk_us + wt_us;
-              return true;
+              p_glTexImage2D(V_GL_TEXTURE_2D, 0, int(V_GL_RGBA), int(w), int(h), 0, V_GL_RGBA, V_GL_UNSIGNED_BYTE, dst);
+              t_vr5_vb_us += (now_us() - t0);
+              return tid;
             }
 
-            void kick_offscreen_slot(unsigned slot, bool stacked,
-                                     const uint32_t* fb_primary, const uint32_t* fb_secondary,
-                                     uint64_t& up_us, uint64_t& kk_us) {
-              const unsigned prog = (!stacked) ? get_sharp_prog() : prog_copy;
+            static inline __attribute__((always_inline)) uint32_t unpack_abgr32_to_ds6665(uint32_t px) {
+              return ((px >> 2) & 0x003F3F3Fu) | ((px >> 3) & 0x1F000000u);
+            }
+
+            inline uint32_t unpack_generic_to_ds6665(uint32_t px) const {
+              const uint32_t r6 = ((px >> r_shift) & 0xFFu) >> 2;
+              const uint32_t g6 = ((px >> g_shift) & 0xFFu) >> 2;
+              const uint32_t b6 = ((px >> b_shift) & 0xFFu) >> 2;
+              const uint32_t a5 = ((px >> a_shift) & 0xFFu) >> 3;
+              return r6 | (g6 << 8) | (b6 << 16) | (a5 << 24);
+            }
+
+            void unswizzle_fbo3d_to_ds6665(uint32_t* __restrict__ out_dst, uint32_t y_skip_mode) {
+              if (fbo_layout == Vr5Fbo3DLayout::Morton64Rgba32 && fbo_virt) {
+                const uint8_t* base_io = static_cast<const uint8_t*>(fbo_virt);
+                alignas(8) uint32_t w[16];
+                if (fast_abgr32) {
+                  for (unsigned ty = 0; ty < 3u; ++ty) {
+                    for (unsigned tx = 0; tx < 4u; ++tx) {
+                      const uint8_t* tile_io = base_io + ((ty * fbo_tiles_per_row + tx) * 16384u);
+                      for (unsigned sb = 0; sb < 256u; ++sb) {
+                        const Vr5SubTileXY st = kVr5SubTileLut[sb];
+                        vr5_vfp_load64_from_io(w, tile_io + sb * 64u);
+                        const unsigned gx  = tx * 64u + uint32_t(st.lx);
+                        const unsigned gy0 = ty * 64u + uint32_t(st.ly);
+                        uint32_t* d0 = out_dst + gy0 * 256u + gx;
+                        uint32_t* d1 = d0 + 256u;
+                        uint32_t* d2 = d0 + 512u;
+                        uint32_t* d3 = d0 + 768u;
+                        d0[0] = unpack_abgr32_to_ds6665(w[0]);  d0[1] = unpack_abgr32_to_ds6665(w[1]);
+                        d0[2] = unpack_abgr32_to_ds6665(w[4]);  d0[3] = unpack_abgr32_to_ds6665(w[5]);
+                        d1[0] = unpack_abgr32_to_ds6665(w[2]);  d1[1] = unpack_abgr32_to_ds6665(w[3]);
+                        d1[2] = unpack_abgr32_to_ds6665(w[6]);  d1[3] = unpack_abgr32_to_ds6665(w[7]);
+                        d2[0] = unpack_abgr32_to_ds6665(w[8]);  d2[1] = unpack_abgr32_to_ds6665(w[9]);
+                        d2[2] = unpack_abgr32_to_ds6665(w[12]); d2[3] = unpack_abgr32_to_ds6665(w[13]);
+                        d3[0] = unpack_abgr32_to_ds6665(w[10]); d3[1] = unpack_abgr32_to_ds6665(w[11]);
+                        d3[2] = unpack_abgr32_to_ds6665(w[14]); d3[3] = unpack_abgr32_to_ds6665(w[15]);
+                      }
+                    }
+                  }
+                } else {
+                  for (unsigned ty = 0; ty < 3u; ++ty) {
+                    for (unsigned tx = 0; tx < 4u; ++tx) {
+                      const uint8_t* tile_io = base_io + ((ty * fbo_tiles_per_row + tx) * 16384u);
+                      for (unsigned sb = 0; sb < 256u; ++sb) {
+                        const Vr5SubTileXY st = kVr5SubTileLut[sb];
+                        vr5_vfp_load64_from_io(w, tile_io + sb * 64u);
+                        const unsigned gx  = tx * 64u + uint32_t(st.lx);
+                        const unsigned gy0 = ty * 64u + uint32_t(st.ly);
+                        uint32_t* d0 = out_dst + gy0 * 256u + gx;
+                        uint32_t* d1 = d0 + 256u;
+                        uint32_t* d2 = d0 + 512u;
+                        uint32_t* d3 = d0 + 768u;
+                        d0[0] = unpack_generic_to_ds6665(w[0]);  d0[1] = unpack_generic_to_ds6665(w[1]);
+                        d0[2] = unpack_generic_to_ds6665(w[4]);  d0[3] = unpack_generic_to_ds6665(w[5]);
+                        d1[0] = unpack_generic_to_ds6665(w[2]);  d1[1] = unpack_generic_to_ds6665(w[3]);
+                        d1[2] = unpack_generic_to_ds6665(w[6]);  d1[3] = unpack_generic_to_ds6665(w[7]);
+                        d2[0] = unpack_generic_to_ds6665(w[8]);  d2[1] = unpack_generic_to_ds6665(w[9]);
+                        d2[2] = unpack_generic_to_ds6665(w[12]); d2[3] = unpack_generic_to_ds6665(w[13]);
+                        d3[0] = unpack_generic_to_ds6665(w[10]); d3[1] = unpack_generic_to_ds6665(w[11]);
+                        d3[2] = unpack_generic_to_ds6665(w[14]); d3[3] = unpack_generic_to_ds6665(w[15]);
+                      }
+                    }
+                  }
+                }
+              } else if (fbo_layout == Vr5Fbo3DLayout::LinearRgba32 && fbo_virt) {
+                const uint8_t* src_io = static_cast<const uint8_t*>(fbo_virt);
+                alignas(8) uint32_t w[16];
+                for (unsigned i = 0; i < 256u * 192u; i += 16u) {
+                  vr5_vfp_load64_from_io(w, src_io + i * 4u);
+                  for (unsigned k = 0; k < 16u; ++k)
+                    out_dst[i + k] = fast_abgr32 ? unpack_abgr32_to_ds6665(w[k]) : unpack_generic_to_ds6665(w[k]);
+                }
+              } else {
+                if (readback_scratch.size() < 256u * 192u) readback_scratch.resize(256 * 192);
+                p_glReadPixels(0, 0, 256, 192, V_GL_RGBA, V_GL_UNSIGNED_BYTE, readback_scratch.data());
+                const uint32_t* s = readback_scratch.data();
+                for (unsigned i = 0; i < 256u * 192u; ++i) {
+                  out_dst[i] = unpack_abgr32_to_ds6665(s[i]);
+                }
+              }
+
+              if (y_skip_mode != 0u) {
+                for (unsigned y = 1u; y < 192u; ++y) {
+                  if (leap_skip_3d_y_row(y, y_skip_mode)) {
+                    std::memcpy(out_dst + y * 256u, out_dst + (y - 1u) * 256u, 256u * sizeof(uint32_t));
+                    ++g_leap_diag_hy_lines;
+                  }
+                }
+              }
+            }
+
+            static int wrap_to_gl(uint8_t w) {
+              return (w == 2u) ? V_GL_MIRRORED_REPEAT : (w == 1u) ? V_GL_REPEAT : V_GL_CLAMP_TO_EDGE;
+            }
+
+            bool render_scene(const LeapVr5SceneDesc* desc, uint32_t* out_dst) {
+              if (!desc || !out_dst || !ensure_init()) return false;
               const uint64_t t0 = now_us();
-              upload_screen_tex(slot, 0u, fb_primary, V_GL_LINEAR);
-              if (stacked) upload_screen_tex(slot, 1u, fb_secondary, V_GL_LINEAR);
-              const uint64_t t1 = now_us();
-              up_us += (t1 - t0);
+              CtxGuard ctx_guard(*this);
+              drain_deleted_textures_locked_ctx();
 
-              p_glBindFramebuffer(V_GL_FRAMEBUFFER, out_fbo[slot]);
-              p_glViewport(0, 0, 320, 240);
-              if (stacked && !fbo_cleared_blk[slot]) {
-                p_glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-                p_glClear(V_GL_COLOR_BUFFER_BIT);
-                fbo_cleared_blk[slot] = true;
-              } else if (!stacked) {
-                fbo_cleared_blk[slot] = false;
-              }
+              p_glBindFramebuffer(V_GL_FRAMEBUFFER, fbo_3d);
+              p_glViewport(0, 0, 256, 192);
+              p_glDisable(V_GL_SCISSOR_TEST);
+              p_glDisable(V_GL_CULL_FACE);
 
-              p_glUseProgram(prog);
-              p_glBindBuffer(V_GL_ARRAY_BUFFER, vbo_quads);
-              p_glEnableVertexAttribArray(0);
-              p_glEnableVertexAttribArray(1);
-              p_glVertexAttribPointer(0, 2, V_GL_FLOAT, 0, 16, reinterpret_cast<const void*>(0));
-              p_glVertexAttribPointer(1, 2, V_GL_FLOAT, 0, 16, reinterpret_cast<const void*>(8));
-              p_glActiveTexture(V_GL_TEXTURE0);
+              const float cr = float(desc->clear_color_6665 & 0x3Fu) * (1.0f / 63.0f);
+              const float cg = float((desc->clear_color_6665 >> 8) & 0x3Fu) * (1.0f / 63.0f);
+              const float cb = float((desc->clear_color_6665 >> 16) & 0x3Fu) * (1.0f / 63.0f);
+              const float ca = float((desc->clear_color_6665 >> 24) & 0x1Fu) * (1.0f / 31.0f);
+              const float cd = float(desc->clear_depth_24 & 0xFFFFFFu) * (1.0f / 16777215.0f);
 
-              if (!stacked) {
-                p_glBindTexture(V_GL_TEXTURE_2D, src_tex[slot][0]);
-                p_glDrawArrays(V_GL_TRIANGLES, 0, 6);
-              } else {
-                p_glBindTexture(V_GL_TEXTURE_2D, src_tex[slot][0]);
-                p_glDrawArrays(V_GL_TRIANGLES, 6, 6);
-                p_glBindTexture(V_GL_TEXTURE_2D, src_tex[slot][1]);
-                p_glDrawArrays(V_GL_TRIANGLES, 12, 6);
-              }
-              p_glFlush();
-              slot_inflight[slot] = true;
-              slot_ready[slot]    = false;
-              slot_stacked[slot]  = stacked;
-              kk_us += (now_us() - t1);
-            }
+              p_glDepthMask(1);
+              p_glClearColor(cr, cg, cb, ca);
+              p_glClearDepthf(cd);
+              p_glClear(V_GL_COLOR_BUFFER_BIT | V_GL_DEPTH_BUFFER_BIT);
 
-            bool present(Vr5Mode mode, bool stacked, uint16_t* dst,
-                         const uint32_t* fb_primary, const uint32_t* fb_secondary,
-                         bool do_1hz_gpu_probe,
-                         uint64_t& out_arm_us,
-                         bool& out_direct_scanout) {
-              out_direct_scanout = false;
-              if (mode == Vr5Mode::CpuV45 || !ensure_init()) return false;
-              CtxGuard cg(*this);
+              uint64_t t1 = now_us();
+              if (desc->num_verts > 0u && desc->num_batches > 0u) {
+                p_glBindBuffer(V_GL_ARRAY_BUFFER, vbo_3d);
+                const size_t need_bytes = size_t(desc->num_verts) * sizeof(LeapVr5Vtx);
+                if (need_bytes > vbo_cap_bytes) vbo_cap_bytes = need_bytes;
+                p_glBufferData(V_GL_ARRAY_BUFFER, static_cast<intptr_t>(need_bytes), desc->verts, V_GL_DYNAMIC_DRAW);
+                p_glEnableVertexAttribArray(0);
+                p_glEnableVertexAttribArray(1);
+                p_glEnableVertexAttribArray(2);
+                p_glVertexAttribPointer(0, 4, V_GL_SHORT,         1, sizeof(LeapVr5Vtx), reinterpret_cast<const void*>(0));
+                p_glVertexAttribPointer(1, 4, V_GL_UNSIGNED_BYTE, 1, sizeof(LeapVr5Vtx), reinterpret_cast<const void*>(8));
+                p_glVertexAttribPointer(2, 2, V_GL_SHORT,         0, sizeof(LeapVr5Vtx), reinterpret_cast<const void*>(12));
 
-              if (is_direct_fb1_mode(mode)) {
-                if (present_direct_fb1(mode, stacked, fb_primary, fb_secondary, do_1hz_gpu_probe, out_arm_us)) {
-                  out_direct_scanout = true;
-                  return true;
+                p_glEnable(V_GL_DEPTH_TEST);
+                p_glActiveTexture(V_GL_TEXTURE0);
+                if (p_glBlendFuncSeparate)
+                  p_glBlendFuncSeparate(V_GL_SRC_ALPHA, V_GL_ONE_MINUS_SRC_ALPHA, V_GL_ONE, V_GL_ONE_MINUS_SRC_ALPHA);
+                else
+                  p_glBlendFunc(V_GL_SRC_ALPHA, V_GL_ONE_MINUS_SRC_ALPHA);
+
+                uint8_t  cur_pkind = 0xFFu;
+                uint32_t cur_tex   = 0xFFFFFFFFu;
+                int      cur_blend = -1;
+                int      cur_zw    = -1;
+                int      cur_dfunc = -1;
+
+                t1 = now_us();
+                for (uint32_t bi = 0; bi < desc->num_batches; ++bi) {
+                  const LeapVr5Batch& b = desc->batches[bi];
+                  if (b.vert_count == 0u) continue;
+
+                  const uint8_t pk = (b.prog_kind < 4u) ? b.prog_kind : 0u;
+                  if (pk != cur_pkind) {
+                    p_glUseProgram(progs[pk]);
+                    cur_pkind = pk;
+                  }
+
+                  if (pk != 0u && b.tex_id != 0u) {
+                    if (b.tex_id != cur_tex) {
+                      p_glBindTexture(V_GL_TEXTURE_2D, b.tex_id);
+                      cur_tex = b.tex_id;
+                    }
+                    const uint8_t want_wrap = uint8_t((b.wrap_s & 3u) | ((b.wrap_t & 3u) << 2));
+                    const unsigned wslot = b.tex_id & 2047u;
+                    if (tex_wrap_cache[wslot] != want_wrap) {
+                      p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_S, wrap_to_gl(b.wrap_s));
+                      p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_T, wrap_to_gl(b.wrap_t));
+                      tex_wrap_cache[wslot] = want_wrap;
+                    }
+                  }
+
+                  const int want_blend = (b.state_flags & 1u) ? 1 : 0;
+                  if (want_blend != cur_blend) {
+                    if (want_blend) p_glEnable(V_GL_BLEND);
+                    else            p_glDisable(V_GL_BLEND);
+                    cur_blend = want_blend;
+                  }
+
+                  const int want_zw = (b.state_flags & 2u) ? 1 : 0;
+                  if (want_zw != cur_zw) {
+                    p_glDepthMask(static_cast<unsigned char>(want_zw));
+                    cur_zw = want_zw;
+                  }
+
+                  const int want_lequal = (b.state_flags & 4u) ? 1 : 0;
+                  if (want_lequal != cur_dfunc) {
+                    p_glDepthFunc(want_lequal ? V_GL_LEQUAL : V_GL_LESS);
+                    cur_dfunc = want_lequal;
+                  }
+
+                  p_glDrawArrays(V_GL_TRIANGLES, int(b.first_vert), int(b.vert_count));
                 }
-                return false;
+                if (cur_zw == 0) p_glDepthMask(1);
+                if (cur_blend == 1) p_glDisable(V_GL_BLEND);
               }
 
-              if (fb1_owns_mlc.load(std::memory_order_acquire)) release_mlc_to_fb0(true);
-              if (!ensure_offscreen_out_fbos()) return false;
+              p_glFinish();
+              const uint64_t t2 = now_us();
 
-              uint64_t up_us = 0, kk_us = 0, wt_us = 0, rb_us = 0;
-              const unsigned s_cur  = cur_slot;
-              const unsigned s_prev = s_cur ^ 1u;
+              unswizzle_fbo3d_to_ds6665(out_dst, desc->y_skip_mode);
+              const uint64_t t3 = now_us();
 
-              if (!slot_inflight[s_prev]) {
-                kick_offscreen_slot(s_cur, stacked, fb_primary, fb_secondary, up_us, kk_us);
-                const uint64_t tw0 = now_us();
-                p_glFinish();
-                last_gpu_1f_us = now_us() - tw0;
-                const uint64_t tr0 = now_us();
-                readback_slot(s_cur, dst, stacked);
-                rb_us += (now_us() - tr0);
-                slot_inflight[s_cur] = true;
-                slot_ready[s_cur]    = true;
-                cur_slot = s_prev;
-              } else {
-                if (!slot_ready[s_prev]) {
-                  const uint64_t tw0 = now_us();
-                  p_glFinish();
-                  wt_us += (now_us() - tw0);
-                }
-                slot_inflight[s_prev] = false;
-                slot_ready[s_prev]    = false;
-
-                const uint64_t tr0 = now_us();
-                readback_slot(s_prev, dst, slot_stacked[s_prev]);
-                rb_us += (now_us() - tr0);
-
-                kick_offscreen_slot(s_cur, stacked, fb_primary, fb_secondary, up_us, kk_us);
-                if (do_1hz_gpu_probe) {
-                  const uint64_t tg0 = now_us();
-                  p_glFinish();
-                  last_gpu_1f_us = now_us() - tg0;
-                  slot_ready[s_cur] = true;
-                }
-                cur_slot = s_prev;
-              }
-
-              t_vr5_up_us += up_us;
-              t_vr5_kk_us += kk_us;
-              t_vr5_wt_us += wt_us;
-              t_vr5_rb_us += rb_us;
-              out_arm_us   = up_us + kk_us + wt_us + rb_us;
+              t_vr5_vb_us  += (t1 - t0);
+              t_vr5_gpu_us += (t2 - t1);
+              t_vr5_rb_us  += (t3 - t2);
+              ++t_vr5_scenes;
+              t_vr5_polys  += desc->num_polys;
+              t_vr5_draws  += desc->num_batches;
               return true;
             }
-
-            static const char* mode_short_tag(Vr5Mode m, bool is_ready) {
-              if (m == Vr5Mode::CpuV45 || !is_ready) return "CP";
-              switch (m) {
-                case Vr5Mode::LinearFb1:  return "LF";
-                case Vr5Mode::NearestFb1: return "NF";
-                case Vr5Mode::SharpFb1:   return "SF";
-                case Vr5Mode::SharpAsync: return "SA";
-                default:                  return "CP";
-              }
-            }
-
-            static const char* mode_opt_name(Vr5Mode m) {
-              switch (m) {
-                case Vr5Mode::LinearFb1:  return "linear_fb1";
-                case Vr5Mode::NearestFb1: return "nearest_fb1";
-                case Vr5Mode::SharpFb1:   return "sharp_fb1";
-                case Vr5Mode::SharpAsync: return "sharp_async";
-                default:                  return "cpu_v45";
-              }
-            }
-          };;
-
-          // Fast O(1)-coarse + full-verify black framebuffer detector for Pure-2D Auto-Peek
-          static inline bool is_ds_fb_all_black(const uint32_t* fb) {
-            for (unsigned i = 384u; i < 256u * 192u; i += 768u) {
-              if ((fb[i] & 0x00F8F8F8u) != 0u) return false;
-            }
-            for (unsigned i = 0u; i < 256u * 192u; ++i) {
-              if ((fb[i] & 0x00F8F8F8u) != 0u) return false;
-            }
-            return true;
           };
 
-          static Vr5StepAEngine g_vr5_step_a;
+          static Vr5StepB3DEngine g_vr5_3d;
 
 
 
@@ -5714,8 +5929,7 @@ jobs:
 
           void declare_options() {
             const retro_variable vars[] = {
-              {"dsperate_leap_vr5_mode48", "LeapsterGS VR5 Display & Upscale; linear_fb1|nearest_fb1|sharp_fb1|cpu_v45|sharp_async"},
-              {"dsperate_leap_vr5_yflip", "LeapsterGS VR5 Direct-fb1 Y-Flip; auto|flipped|normal"},
+              {"dsperate_leap_vr5_3d", "LeapsterGS VR5 GPU Step-B Hardware 3D; vr5_hw_3d|cpu_sw_3d"},
               {"dsperate_leap_auto_peek_top", "LeapsterGS 2D Auto-Show Top When Bottom Black; enabled|disabled"},
               {"dsperate_leap_auto_gov", "LeapsterGS Unified 2D/3D Auto-Governor; enabled|disabled"},
               {"dsperate_leap_aud_sync", "LeapsterGS Audio Resampler (44.1kHz locked); 44.1kHz constant|44.1kHz raw"},
@@ -5846,30 +6060,15 @@ jobs:
             swap_screens_mode = (opt("dsperate_leap_manual_swap") == "enabled") ? 2u : 0u;
 
             auto_peek_top_on = (opt("dsperate_leap_auto_peek_top") != "disabled");
-            const std::string yf_opt = opt("dsperate_leap_vr5_yflip");
-            cfg_vr5_yflip_opt = (yf_opt == "flipped") ? 1 : (yf_opt == "normal") ? 0 : -1;
-
-            const std::string vr5_opt = opt("dsperate_leap_vr5_mode48");
-            Vr5Mode new_vr5_mode = (vr5_opt == "cpu_v45")     ? Vr5Mode::CpuV45
-                                 : (vr5_opt == "nearest_fb1") ? Vr5Mode::NearestFb1
-                                 : (vr5_opt == "sharp_fb1")   ? Vr5Mode::SharpFb1
-                                 : (vr5_opt == "sharp_async") ? Vr5Mode::SharpAsync
-                                                              : Vr5Mode::LinearFb1;
-            if (new_vr5_mode != cfg_vr5_mode) {
-              const bool was_fb1 = Vr5StepAEngine::is_direct_fb1_mode(cfg_vr5_mode);
-              const bool now_fb1 = Vr5StepAEngine::is_direct_fb1_mode(new_vr5_mode);
-              cfg_vr5_mode = new_vr5_mode;
-              peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
-              if (was_fb1 && !now_fb1) g_vr5_step_a.release_mlc_to_fb0(true);
-              std::memset(fb_out, 0, sizeof fb_out);
-            }
+            const std::string vr5_opt = opt("dsperate_leap_vr5_3d");
+            cfg_vr5_3d_mode = (vr5_opt == "cpu_sw_3d") ? Vr53DMode::CpuSw3D : Vr53DMode::Vr5Hw3D;
 
             const std::string lay = opt("dsperate_leap_layout");
             LayoutMode new_lay = (lay == "top") ? LayoutMode::Top : (lay == "stacked") ? LayoutMode::Stacked : (lay == "bottom_locked") ? LayoutMode::BottomLocked : LayoutMode::Bottom;
             if (new_lay != cfg_layout || initial) {
               cfg_layout = new_lay;
               view_top_toggle = (cfg_layout == LayoutMode::Top);
-              peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
+              peek_top_state = 0u; 
               std::memset(fb_out, 0, sizeof fb_out);
             }
             telemetry_on = (opt("dsperate_leap_telemetry") != "disabled");
@@ -5926,8 +6125,8 @@ jobs:
             if (!telemetry_on || tfp) return;
             tfp = std::fopen("/tmp/dsperate_telemetry.log", "w");
             if (tfp) {
-              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 48 (VR5 Direct-Scanout fb1 + 11MB RAM Trim + Persistent Shader Cache + Menu Watchdog) ===\n", tfp);
-              std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:up:kk:rb|g:w) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n", tfp);
+              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 49 (VR5 Step-B Offscreen Hardware 3D @ 256x192 + VMEM TexCache + 5.5MB JIT Arena) ===\n", tfp);
+              std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:vb:gp:rb|p:d) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n", tfp);
               std::fflush(tfp);
             }
           }
@@ -5935,6 +6134,22 @@ jobs:
           } // namespace
 
           extern "C" {
+
+          LEAP_HIDDEN bool leap_vr5_3d_WantHw() {
+            return (cfg_vr5_3d_mode == Vr53DMode::Vr5Hw3D) && (!g_vr5_3d.attempted || g_vr5_3d.ready);
+          }
+
+          LEAP_HIDDEN void leap_vr5_3d_QueueDeleteTex(unsigned tex_id) {
+            g_vr5_3d.queue_delete_tex(tex_id);
+          }
+
+          LEAP_HIDDEN unsigned leap_vr5_3d_UploadOrUpdateTex(unsigned cur_id, unsigned w, unsigned h, bool transparent, const uint32_t* ds_texels) {
+            return g_vr5_3d.upload_or_update_tex(cur_id, w, h, transparent, ds_texels);
+          }
+
+          LEAP_HIDDEN bool leap_vr5_3d_RenderScene(const LeapVr5SceneDesc* desc, uint32_t* out_dst) {
+            return g_vr5_3d.render_scene(desc, out_dst);
+          }
 
           void RETRO_CALLCONV fs_status_cb(bool active, unsigned occupancy, bool underrun) {
             fs_behind_cb = active && underrun;
@@ -5966,14 +6181,13 @@ jobs:
             setenv("DS_DEBUG_NOLAG", "1", 1);
             setenv("DS_IDLE_SKIP", "all", 0);
             setenv("DS_JIT_HUGE", "0", 1);
-            setenv("DS_JIT_ARENA_KB", "4608", 0);
+            setenv("DS_JIT_ARENA_KB", "5632", 0);
             ds::set_host_cores(1);
             ds::set_thread_layout(false);
             ds::cart::RomSource::set_preload(ds::cart::RomSource::Preload::Off);
           }
 
           RETRO_API void retro_deinit(void) {
-            g_vr5_step_a.shutdown_watchdog_and_restore_fb0();
             touch_deinit();
             if (tfp) { std::fclose(tfp); tfp = nullptr; }
           }
@@ -5981,7 +6195,7 @@ jobs:
           RETRO_API void retro_get_system_info(retro_system_info* info) {
             std::memset(info, 0, sizeof *info);
             info->library_name = "DSperate";
-            info->library_version = "v4.2.0-leapstergs-unified-v48-vr5fb1";
+            info->library_version = "v4.2.0-leapstergs-unified-v49-vr5b3d";
             info->valid_extensions = "nds|zip";
             info->need_fullpath = true;
             info->block_extract = true;
@@ -6021,7 +6235,7 @@ jobs:
             setenv("DS_DEBUG_NOLAG", lazy_2d_on ? "0" : "1", 1);
             setenv("DS_HOST_CORES", "1", 1);
             setenv("DS_JIT_HUGE", "0", 1);
-            setenv("DS_JIT_ARENA_KB", "4608", 0);
+            setenv("DS_JIT_ARENA_KB", "5632", 0);
             if (nds) {
           #if DSPERATE_JIT
               if (jit_on) ds::jit::detach(*nds);
@@ -6072,7 +6286,7 @@ jobs:
             g_leap_gov_in_3d = false;
             rs_pos = 0; rs_prev_l = rs_prev_r = 0;
             aud_occ_pct = 65u; aud_cb_seen = false;
-            peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
+            peek_top_state = 0u; 
             leap_3d_reset_state();
             leap_sched_reset_diag(); leap_smc_bump_gen();
             g_leap_in_dma_start = false; g_leap_pending_inline_dma = nullptr;
@@ -6089,15 +6303,13 @@ jobs:
             mic_if = {}; mic_if.interface_version = RETRO_MICROPHONE_INTERFACE_VERSION;
             if (!env_cb(RETRO_ENVIRONMENT_GET_MICROPHONE_INTERFACE, &mic_if)) mic_if = {};
 
-            if (cfg_vr5_mode != Vr5Mode::CpuV45) {
-              (void)g_vr5_step_a.ensure_init();
-            }
-            peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
+            peek_top_state = 0u;
+            vr5_init_logged_to_tfp = false;
 
             t_win_us = now_us();
             t_emu_us = t_core_us = t_blt_us = t_vcb_us = t_cap9_acc = 0;
-            t_vr5_up_us = t_vr5_kk_us = t_vr5_wt_us = t_vr5_rb_us = 0;
-            t_vr5_probed_sec = false;
+            t_vr5_vb_us = t_vr5_gpu_us = t_vr5_rb_us = 0;
+            t_vr5_scenes = t_vr5_polys = t_vr5_draws = 0;
             t_sec = t_fps = t_prof_f = t_prof_r = t_vreal = t_vskp = t_aud_in = t_grains = t_tch_f = 0;
             if (telemetry_on) {
               open_telemetry_log();
@@ -6105,19 +6317,17 @@ jobs:
                 const bool fm_live = nds->bus.view(ds::Cpu::ARM9) != nullptr;
                 const unsigned y3d_p = (g_leap_3d_y_mode == 0u) ? 192u : (g_leap_3d_y_mode == 1u) ? 144u : (g_leap_3d_y_mode == 2u) ? 128u : 96u;
                 char vr5_stat[240];
-                if (cfg_vr5_mode == Vr5Mode::CpuV45) {
-                  std::snprintf(vr5_stat, sizeof vr5_stat, "CPU_OPT(opt=cpu_v45)");
-                } else if (g_vr5_step_a.ready) {
-                  std::snprintf(vr5_stat, sizeof vr5_stat, "ON(opt=%s,win=%dx%d,wyf=%d,tex=%s,asm=%d,init=%ums)",
-                                Vr5StepAEngine::mode_opt_name(cfg_vr5_mode),
-                                g_vr5_step_a.win_w, g_vr5_step_a.win_h,
-                                g_vr5_step_a.win_y_flip_auto ? 1 : 0,
-                                g_vr5_step_a.direct_tex_ok ? "direct96K" : "subimg96K",
-                                g_vr5_step_a.has_asm_copy ? 1 : 0,
+                if (cfg_vr5_3d_mode == Vr53DMode::CpuSw3D) {
+                  std::snprintf(vr5_stat, sizeof vr5_stat, "SW_OPT(opt=cpu_sw_3d)");
+                } else if (g_vr5_3d.ready) {
+                  std::snprintf(vr5_stat, sizeof vr5_stat, "STEPB_READY(fbo=%s,asm=%d/%d,init=%ums)",
+                                g_vr5_3d.layout_name(),
+                                g_vr5_3d.has_asm_opaque ? 1 : 0,
+                                g_vr5_3d.has_asm_alpha ? 1 : 0,
                                 vr5_init_ms_logged);
+                  vr5_init_logged_to_tfp = true;
                 } else {
-                  std::snprintf(vr5_stat, sizeof vr5_stat, "OFF:%s(opt=%s)",
-                                g_vr5_step_a.fail_reason, Vr5StepAEngine::mode_opt_name(cfg_vr5_mode));
+                  std::snprintf(vr5_stat, sizeof vr5_stat, "STEPB_LAZY(opt=vr5_hw_3d,state=%s)", g_vr5_3d.fail_reason);
                 }
                 std::fprintf(tfp, "[LOAD] path='%s' bios=%s ovr=%d jit=%d fm=%d auto_gov=%d aud=%d swap=%u y3d=%up fx=%d skp_hbirq=%d inl_dma=%d cburst=%d spu=%ukHz c3d=%u%% cd3d=%u%% c7=%u%% vr5=%s rss=%uKB\n",
                              rom_path.c_str(), loaded_bios_tag.c_str(), override_cfg_ready ? 1 : 0, jit_on ? 1 : 0,
@@ -6141,8 +6351,7 @@ jobs:
           #if DSPERATE_JIT
             if (jit_on) ds::jit::detach(*nds);
           #endif
-            peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
-            g_vr5_step_a.shutdown_watchdog_and_restore_fb0();
+            peek_top_state = 0u; 
             nds.reset(); state_size = 0;
             std::vector<ds::u8>().swap(state_w.data());
             ::malloc_trim(0);
@@ -6167,7 +6376,7 @@ jobs:
             gov_u9_boost = last_xit_per_f = last_cart_dma_per_f = 0u;
             g_leap_gov_in_3d = false;
             if (auto_gov_on) apply_arm9_timing_mode(Arm9Timing::SuperTurbo, false);
-            peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
+            peek_top_state = 0u; 
             leap_3d_reset_state();
             leap_sched_reset_diag(); leap_smc_bump_gen();
             clear_diag_counters();
@@ -6175,13 +6384,6 @@ jobs:
           }
 
           RETRO_API void retro_run(void) {
-            struct _RetroRunWatchdogGuard {
-              _RetroRunWatchdogGuard() { g_in_retro_run.store(true, std::memory_order_release); }
-              ~_RetroRunWatchdogGuard() {
-                g_last_retro_run_end_ms.store(now_ms_u64(), std::memory_order_release);
-                g_in_retro_run.store(false, std::memory_order_release);
-              }
-            } _rr_wg;
             const uint64_t t0 = now_us();
 
             bool vars_updated = false;
@@ -6259,7 +6461,7 @@ jobs:
                   if (cfg_layout != LayoutMode::Stacked && cfg_layout != LayoutMode::BottomLocked) {
                     view_top_toggle = !view_top_toggle;
                     toggled_view_now = true;
-                    peek_top_state = 0u; g_vr5_step_a.invalidate_pipeline();
+                    peek_top_state = 0u; 
                   }
                   sel_hold_frames = 0u;
                 }
@@ -6546,7 +6748,7 @@ jobs:
             uint64_t blit_this_us = 0, vcb_this_us = 0;
             if (frame_was_skipped && tot_frames > 2u) {
               ++t_vskp;
-              if (!skip_vcb_on && !g_vr5_step_a.fb1_owns_mlc.load(std::memory_order_relaxed)) {
+              if (!skip_vcb_on) {
                 const uint64_t tv0 = now_us();
                 video_cb(nullptr, OUT_W, OUT_H, OUT_W * 2u);
                 vcb_this_us = (now_us() - tv0);
@@ -6559,7 +6761,7 @@ jobs:
               if (can_auto_peek) {
                 const bool btm_black = is_ds_fb_all_black(nds->gpu.framebuffer(btm_fb_idx));
                 if (!btm_black) {
-                  if (peek_top_state >= 3u) g_vr5_step_a.invalidate_pipeline();
+                  if (peek_top_state >= 3u) 
                   peek_top_state = 0u;
                 } else if (peek_top_state == 0u) {
                   peek_top_state = 1u;
@@ -6567,7 +6769,7 @@ jobs:
                   const bool top_black = is_ds_fb_all_black(nds->gpu.framebuffer(top_fb_idx));
                   const unsigned next_st = top_black ? 2u : 3u;
                   if (next_st != peek_top_state && (next_st == 3u || peek_top_state == 3u))
-                    g_vr5_step_a.invalidate_pipeline();
+                    
                   peek_top_state = next_st;
                 }
               }
@@ -6575,32 +6777,19 @@ jobs:
               const int eff_single_fb = (can_auto_peek && peek_top_state == 3u) ? top_fb_idx : shown_fb_idx;
               const uint32_t* fb_pri = nds->gpu.framebuffer(is_stacked ? top_fb_idx : eff_single_fb);
               const uint32_t* fb_sec = is_stacked ? nds->gpu.framebuffer(btm_fb_idx) : nullptr;
-              if (__builtin_expect(tot_frames == 0u, 0) && Vr5StepAEngine::is_direct_fb1_mode(cfg_vr5_mode)) {
-                video_cb(dst, OUT_W, OUT_H, OUT_W * 2u);
-              }
-              const bool do_1hz_probe = telemetry_on && !t_vr5_probed_sec;
-              uint64_t vr5_arm_us = 0;
-              bool did_direct_scanout = false;
-              if (g_vr5_step_a.present(cfg_vr5_mode, is_stacked, dst, fb_pri, fb_sec, do_1hz_probe, vr5_arm_us, did_direct_scanout)) {
-                if (do_1hz_probe) t_vr5_probed_sec = true;
-                blit_this_us = vr5_arm_us;
+              const uint64_t tb0 = now_us();
+              if (is_stacked) {
+                blit_half_160x120_at(dst, fb_pri);
+                blit_half_160x120_at(dst + 120u * OUT_W, fb_sec);
               } else {
-                const uint64_t tb0 = now_us();
-                if (is_stacked) {
-                  blit_half_160x120_at(dst, fb_pri);
-                  blit_half_160x120_at(dst + 120u * OUT_W, fb_sec);
-                } else {
-                  blit_single_256x192_to_320x240(dst, fb_pri);
-                }
-                blit_this_us = (now_us() - tb0);
+                blit_single_256x192_to_320x240(dst, fb_pri);
               }
+              blit_this_us = (now_us() - tb0);
               t_blt_us += blit_this_us;
-              if (!did_direct_scanout) {
-                const uint64_t tv0 = now_us();
-                video_cb(dst, OUT_W, OUT_H, OUT_W * 2u);
-                vcb_this_us = (now_us() - tv0);
-                t_vcb_us += vcb_this_us;
-              }
+              const uint64_t tv0 = now_us();
+              video_cb(dst, OUT_W, OUT_H, OUT_W * 2u);
+              vcb_this_us = (now_us() - tv0);
+              t_vcb_us += vcb_this_us;
             }
 
             const int64_t pure_work_us = static_cast<int64_t>((t_after_core - t0) + blit_this_us + vcb_this_us);
@@ -6659,18 +6848,33 @@ jobs:
                               c7_pct, fs_tag);
 
                 std::snprintf(bvbuf, sizeof bvbuf, "%u:%u", unsigned(t_blt_us / 1000ULL), unsigned(t_vcb_us / 1000ULL));
-                {
-                  const bool vr5_live = (cfg_vr5_mode != Vr5Mode::CpuV45) && g_vr5_step_a.ready;
-                  const char* mtag = Vr5StepAEngine::mode_short_tag(cfg_vr5_mode, g_vr5_step_a.ready);
-                  if (vr5_live) {
-                    const unsigned up_ms  = unsigned((t_vr5_up_us + 500ULL) / 1000ULL);
-                    const unsigned kk_ms  = unsigned((t_vr5_kk_us + 500ULL) / 1000ULL);
-                    const unsigned rb_ms  = unsigned((t_vr5_rb_us + 500ULL) / 1000ULL);
-                    const unsigned wt_ms  = unsigned((t_vr5_wt_us + 500ULL) / 1000ULL);
-                    const unsigned gpu_ms = unsigned((g_vr5_step_a.last_gpu_1f_us * uint64_t(t_vreal) + 500ULL) / 1000ULL);
-                    std::snprintf(vr5buf, sizeof vr5buf, "%s:%u:%u:%u|%u:%u", mtag, up_ms, kk_ms, rb_ms, gpu_ms, wt_ms);
+                if (!vr5_init_logged_to_tfp && g_vr5_3d.attempted) {
+                  vr5_init_logged_to_tfp = true;
+                  if (g_vr5_3d.ready) {
+                    std::fprintf(tfp, "[VR5-3D] ON(surf=%s,fbo=%s,tpr=%u,abgr=%d,asm=%d/%d,init=%ums) rss=%uKB\n",
+                                 g_vr5_3d.used_win_surf ? "win+fb0fix" : "pbuf",
+                                 g_vr5_3d.layout_name(), g_vr5_3d.fbo_tiles_per_row,
+                                 g_vr5_3d.fast_abgr32 ? 1 : 0,
+                                 g_vr5_3d.has_asm_opaque ? 1 : 0, g_vr5_3d.has_asm_alpha ? 1 : 0,
+                                 vr5_init_ms_logged, read_rss_kb());
                   } else {
-                    std::snprintf(vr5buf, sizeof vr5buf, "CP:%u:0:0|0:0", unsigned((t_blt_us + 500ULL) / 1000ULL));
+                    std::fprintf(tfp, "[VR5-3D] OFF:%s rss=%uKB\n", g_vr5_3d.fail_reason, read_rss_kb());
+                  }
+                }
+                {
+                  if (cfg_vr5_3d_mode == Vr53DMode::CpuSw3D) {
+                    std::snprintf(vr5buf, sizeof vr5buf, "SW:0:0:0|0:0");
+                  } else if (t_vr5_scenes > 0u) {
+                    const unsigned vb_ms  = unsigned((t_vr5_vb_us  + 500ULL) / 1000ULL);
+                    const unsigned gp_ms  = unsigned((t_vr5_gpu_us + 500ULL) / 1000ULL);
+                    const unsigned rb_ms  = unsigned((t_vr5_rb_us  + 500ULL) / 1000ULL);
+                    const unsigned avg_p  = (t_vr5_polys + t_vr5_scenes / 2u) / t_vr5_scenes;
+                    const unsigned avg_d  = (t_vr5_draws + t_vr5_scenes / 2u) / t_vr5_scenes;
+                    std::snprintf(vr5buf, sizeof vr5buf, "B3:%u:%u:%u|%u:%u", vb_ms, gp_ms, rb_ms, avg_p, avg_d);
+                  } else if (g_vr5_3d.attempted && !g_vr5_3d.ready) {
+                    std::snprintf(vr5buf, sizeof vr5buf, "ER:0:0:0|0:0");
+                  } else {
+                    std::snprintf(vr5buf, sizeof vr5buf, "ID:0:0:0|0:0");
                   }
                 }
                 std::snprintf(sbuf, sizeof sbuf, "%u:%u", g_leap_diag_slices / div_f, g_leap_diag_mid_exits / div_f);
@@ -6710,8 +6914,8 @@ jobs:
               }
               t_win_us = t_end;
               t_emu_us = t_core_us = t_blt_us = t_vcb_us = t_cap9_acc = 0;
-              t_vr5_up_us = t_vr5_kk_us = t_vr5_wt_us = t_vr5_rb_us = 0;
-              t_vr5_probed_sec = false;
+              t_vr5_vb_us = t_vr5_gpu_us = t_vr5_rb_us = 0;
+              t_vr5_scenes = t_vr5_polys = t_vr5_draws = 0;
               t_fps = t_prof_f = t_prof_r = t_vreal = t_vskp = t_aud_in = t_grains = t_tch_f = 0;
               g_leap_gx_cull_count = 0;
               clear_diag_counters();
@@ -6884,16 +7088,16 @@ jobs:
           set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
           TC_EOF
 
-          rm -rf /work/build_step48
-          cmake -S /work/dsperate_src -B /work/build_step48 -G Ninja \
+          rm -rf /work/build_step49
+          cmake -S /work/dsperate_src -B /work/build_step49 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
             -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
             -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step48.log
+            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step49.log
 
-          ninja -C /work/build_step48 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step48.log
+          ninja -C /work/build_step49 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step49.log
 
           arm-linux-gnueabi-gcc-8 -std=gnu11 \
             -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
@@ -7025,7 +7229,7 @@ jobs:
             }
 
             uint64_t h[2] = { 14695981039346656037ULL, 0x6A09E667F3BCC908ULL };
-            hash_bytes(h, "VR5_V48:", 8);
+            hash_bytes(h, "VR5_V49:", 8);
             hash_bytes(h, prog, strlen(prog) + 1);
             int hashed_any_input = 0;
 
@@ -7202,10 +7406,10 @@ jobs:
             -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
             -o /work/dsperate_libretro.so \
             /tmp/libretro_leapstergs.o \
-            /work/build_step48/src/core/libdsperate_core.a \
+            /work/build_step49/src/core/libdsperate_core.a \
             /tmp/leap_glibc217_shim.o \
             $VER_SCRIPT -Wl,--disable-new-dtags,-rpath,/opt/vr5_gl/glibc_bridge -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step48.log
+            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step49.log
 
           {
             echo ""
@@ -7250,16 +7454,16 @@ jobs:
             arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
             echo "--- Stripped Binary Size: ---"
             ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-          } >> /work/dsperate_step48_audit.txt
+          } >> /work/dsperate_step49_audit.txt
           DOCKER_EOF
 
-      - name: Upload LeapsterGS DSperate Unified Step 48 (VR5 Direct-Scanout) Core + Info + Audit Report
+      - name: Upload LeapsterGS DSperate Unified Step 49 (VR5 Step-B Hardware 3D) Core + Info + Audit Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dsperate_libretro_leapstergs_unified_step48_vr5_direct_scanout
+          name: dsperate_libretro_leapstergs_unified_step49_vr5_step_b_3d
           path: |
             dsperate_libretro.so
             dsperate_libretro.info
-            dsperate_step48_audit.txt
-            build_dsperate_step48.log
+            dsperate_step49_audit.txt
+            build_dsperate_step49.log
