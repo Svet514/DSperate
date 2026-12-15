@@ -1,4 +1,4 @@
-name: Build Native VR5-GLES2 RetroArch v1.9.7 for LeapsterGS (Zero-Copy VMEM VFP /dev/fb0)
+name: Build Native VR5-GLES2 RetroArch v1.9.7 for LeapsterGS (Zero-Copy VMEM -> VFP /dev/fb0)
 
 on:
   workflow_dispatch:
@@ -24,9 +24,17 @@ jobs:
             git -C ra_src log -1 --format="%H (%ci) %s"
           } > retroarch_vr5_build_audit.txt
 
-          if git clone --depth 1 --filter=blob:none --sparse https://github.com/mac2612/retroleap.git retroleap_meta 2>/dev/null; then
+          RL_REPO=""
+          for url in https://github.com/DCFUKSURMOM/retroleap.git https://github.com/mac2612/retroleap.git; do
+            rm -rf retroleap_meta
+            if git clone --depth 1 --filter=blob:none --sparse "$url" retroleap_meta 2>/dev/null; then
+              RL_REPO="$url"
+              break
+            fi
+          done
+          if [ -n "$RL_REPO" ]; then
             git -C retroleap_meta sparse-checkout set package/retroarch package/libretro/retroarch board/leapfrog 2>/dev/null || true
-            echo -n "mac2612/retroleap: " >> retroarch_vr5_build_audit.txt
+            echo -n "$RL_REPO: " >> retroarch_vr5_build_audit.txt
             git -C retroleap_meta log -1 --format="%H (%ci) %s" >> retroarch_vr5_build_audit.txt || true
             for pf in $(find retroleap_meta/package -maxdepth 3 -name "*.patch" 2>/dev/null | sort); do
               if git -C ra_src apply --check "$PWD/$pf" 2>/dev/null; then
@@ -435,7 +443,6 @@ jobs:
           os.makedirs(inc_dir, exist_ok=True)
           os.makedirs(pc_dir, exist_ok=True)
 
-          # Copy C headers into /tmp/armel_sysroot/include
           for d in ("alsa", "SDL", "GLES2", "KHR", "EGL"):
               src = os.path.join("/usr/include", d)
               if os.path.exists(src):
@@ -450,7 +457,6 @@ jobs:
           elif os.path.exists(os.path.join(ft_dst, "ft2build.h")):
               shutil.copy2(os.path.join(ft_dst, "ft2build.h"), os.path.join(inc_dir, "ft2build.h"))
 
-          # Generate exact-SONAME & exact-version-script ARM softfp link stubs for ALSA, SDL-1.2, FreeType
           def build_armel_stub(host_pattern, link_name):
               matches = sorted(glob.glob(f"/usr/lib/x86_64-linux-gnu/{host_pattern}") + glob.glob(f"/lib/x86_64-linux-gnu/{host_pattern}"))
               assert matches, f"Missing host library for {host_pattern}"
@@ -507,7 +513,6 @@ jobs:
           build_armel_stub("libSDL-1.2.so.0*", "SDL")
           build_armel_stub("libfreetype.so.6*", "freetype")
 
-          # Emitvr5_boot_blob.h
           b_boot = open("/tmp/libvr5_boot.so", "rb").read()
           b_wrap = open("/tmp/vr5_cc_wrap", "rb").read()
           open("/tmp/vr5_boot_blob.h", "w").write(
@@ -517,7 +522,6 @@ jobs:
               + ",".join(f"0x{b:02x}" for b in b_wrap) + "};\n"
           )
 
-          # Parse /usr/include/GLES2/gl2.h and generate vr5_gles2_bridge.c -> libGLESv2.a
           gl2_txt = open("/usr/include/GLES2/gl2.h", "r", encoding="utf-8").read()
           proto_re = re.compile(r"GL_APICALL\s+([^;()]+?)\s+GL_APIENTRY\s+(gl[A-Za-z0-9_]+)\s*\(([^)]*)\)\s*;", re.S)
           protos = []
@@ -566,8 +570,8 @@ jobs:
           static bool     g_vr5_failed = false;
           static void    *g_h_boot = NULL, *g_h_egl = NULL, *g_h_vr5 = NULL, *g_h_gles = NULL;
           static void    *g_dpy = NULL, *g_cfg = NULL, *g_surf = NULL, *g_ra_ctx = NULL, *g_hw_ctx = NULL;
-          static bool     g_use_hw_ctx = false;
           static bool     g_in_hw_core = false;
+          static bool     g_allow_gl_ext = false;
 
           static GLuint   g_display_fbo = 0;
           static GLuint   g_display_tex = 0;
@@ -597,6 +601,8 @@ jobs:
           static void *(*p_eglGetCurrentContext)(void) = NULL;
           static void *(*p_CurrentContext)(void) = NULL;
           static void *(*p_FBU_GetMemory)(void *) = NULL;
+
+          void vr5_bridge_restore_fb0(void);
           '''
 
           fp_decls, fp_loads, fn_defs, proc_entries = [], [], [], []
@@ -608,8 +614,10 @@ jobs:
               if name == "glBindFramebuffer":
                   fn_defs.append(f'''GL_APICALL void GL_APIENTRY glBindFramebuffer(GLenum target, GLuint framebuffer) {{
             if (!g_in_hw_core && p_eglGetCurrentContext && p_eglMakeCurrent && g_ra_ctx) {{
-              if (p_eglGetCurrentContext() != g_ra_ctx)
+              if (p_eglGetCurrentContext() != g_ra_ctx) {{
                 p_eglMakeCurrent(g_dpy, g_surf, g_surf, g_ra_ctx);
+                vr5_bridge_restore_fb0();
+              }}
             }}
             if (framebuffer == 0 && !g_in_hw_core && g_display_fbo != 0)
               framebuffer = g_display_fbo;
@@ -618,6 +626,8 @@ jobs:
           }}''')
               elif name == "glGetString":
                   fn_defs.append(f'''GL_APICALL const GLubyte * GL_APIENTRY glGetString(GLenum name) {{
+            if (name == GL_EXTENSIONS && !g_allow_gl_ext)
+              return (const GLubyte *)"";
             const GLubyte *s = real_glGetString ? real_glGetString(name) : NULL;
             return s ? s : (const GLubyte *)"";
           }}''')
@@ -633,6 +643,15 @@ jobs:
             if (!p && g_h_boot) p = dlsym(g_h_boot, name);
             if (!p) p = dlsym(RTLD_DEFAULT, name);
             return p;
+          }
+
+          static void vr5_sysfs_write(const char *path, const char *val) {
+            int fd = open(path, O_WRONLY);
+            if (fd >= 0) {
+              ssize_t wr = write(fd, val, strlen(val));
+              (void)wr;
+              close(fd);
+            }
           }
 
           static void init_morton_lut(void) {
@@ -706,7 +725,11 @@ jobs:
             }
           }
 
+          /* Blanks fb1 (32bpp Grp3D) & fb2, unblanks fb0 (16bpp RGB565), matching /usr/bin/respawn_menu.sh */
           void vr5_bridge_restore_fb0(void) {
+            vr5_sysfs_write("/sys/devices/platform/lf2000-fb.0/graphics/fb1/blank", "1\n");
+            vr5_sysfs_write("/sys/devices/platform/lf2000-fb.0/graphics/fb2/blank", "1\n");
+            vr5_sysfs_write("/sys/devices/platform/lf2000-fb.0/graphics/fb0/blank", "0\n");
             if (!g_have_fb0_var) return;
             int fd = (g_fb0_fd >= 0) ? g_fb0_fd : open("/dev/fb0", O_RDWR);
             if (fd >= 0) {
@@ -746,7 +769,6 @@ jobs:
             return found;
           }
 
-          /* Minimal 1-time boot progress bar on /dev/fb0 when persistent shader cache is cold */
           static void draw_cold_cache_banner_fb0(uint16_t *fb) {
             if (!fb) return;
             for (unsigned y = 0; y < 240u; ++y) {
@@ -791,7 +813,6 @@ jobs:
           }
 
           bool vr5_bridge_ensure_init(bool want_hw_ctx) {
-            g_use_hw_ctx = want_hw_ctx;
             if (g_vr5_inited) {
               if (want_hw_ctx && !g_hw_ctx && p_eglCreateContext) {
                 const int ca[] = { V_EGL_CONTEXT_CLIENT_VERSION, 2, V_EGL_NONE };
@@ -812,6 +833,8 @@ jobs:
             init_morton_lut();
             const char *yf_env = getenv("VR5_RA_NO_YFLIP");
             g_y_flip = (yf_env && yf_env[0] == '1') ? 0 : 1;
+            const char *ext_env = getenv("VR5_RA_ALLOW_GL_EXT");
+            g_allow_gl_ext = (ext_env && ext_env[0] == '1');
 
             g_fb0_fd = open("/dev/fb0", O_RDWR);
             if (g_fb0_fd >= 0) {
@@ -837,6 +860,7 @@ jobs:
             setenv("VR5_SHADER_CACHE_DIR", cdir, 1);
 
             if (!cache_dir_has_bins(cdir) && g_fb0_map) {
+              vr5_bridge_restore_fb0();
               draw_cold_cache_banner_fb0(g_fb0_map);
             }
 
@@ -845,7 +869,6 @@ jobs:
               g_vr5_failed = true;
               return false;
             }
-            /* Also populate /tmp/vr5_bin so cores find the STDIN-hashing V50 wrapper */
             mkdir("/tmp/vr5_bin", 0755);
             (void)write_atomic_bin("/tmp/vr5_bin/vr5_cc_wrap", kVr5CcWrap, sizeof(kVr5CcWrap));
             (void)write_atomic_bin("/tmp/vr5_bin/libvr5_boot.so", kVr5BootSo, sizeof(kVr5BootSo));
@@ -926,9 +949,9 @@ jobs:
             if (want_hw_ctx) {
               g_hw_ctx = p_eglCreateContext(g_dpy, g_cfg, g_ra_ctx, ca);
             }
+            /* Immediately blank /dev/fb1 and reclaim MLC Layer 1 for 16bpp /dev/fb0! */
             vr5_bridge_restore_fb0();
 
-            /* Allocate offscreen 320x256 RGB565 VMEM display FBO (Path-A: 0.78ms VFP unswizzle!) */
             real_glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
             real_glPixelStorei(GL_PACK_ALIGNMENT, 2);
             real_glGenTextures(1, &g_display_tex);
@@ -1054,28 +1077,40 @@ jobs:
           subprocess.run([
               "arm-linux-gnueabi-gcc-8", "-std=gnu11",
               "-mcpu=cortex-a9", "-mtune=cortex-a9", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-marm",
-              "-O3", "-fPIC", "-Wall", "-Wextra",
+              "-O3", "-fPIC", "-Wall", "-Wextra", "-Werror",
               "-U__ARM_NEON", "-U__ARM_NEON__", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-fno-stack-protector",
               f"-I{inc_dir}", "-I/tmp",
               "-c", "/tmp/vr5_gles2_bridge.c", "-o", "/tmp/vr5_gles2_bridge.o"
           ], check=True)
           subprocess.run(["arm-linux-gnueabi-ar", "rcs", os.path.join(lib_dir, "libGLESv2.a"), "/tmp/vr5_gles2_bridge.o"], check=True)
-          print(f"[VR5Bridge] Built libGLESv2.a with {len(protos)} GLES2 entrypoints + 0.78ms VFP /dev/fb0 scanout")
+          # Empty libEGL.a archive so ./configure --enable-opengles succeeds without adding DT_NEEDED libEGL.so
+          subprocess.run(["arm-linux-gnueabi-ar", "rcs", os.path.join(lib_dir, "libEGL.a")], check=True)
+          print(f"[VR5Bridge] Built libGLESv2.a with {len(protos)} GLES2 entrypoints + fb1-blanked 0.78ms VFP /dev/fb0 scanout")
 
-          # Write pkg-config .pc files for RetroArch's ./configure
+          # Write pkg-config .pc files using direct absolute paths (zero GitHub Actions expression collisions!)
           pcs = {
               "alsa.pc": ("alsa", "ALSA", "1.1.3", "-lasound", ""),
               "sdl.pc": ("sdl", "SDL", "1.2.15", "-lSDL -lpthread", f"-I{inc_dir}/SDL -D_GNU_SOURCE=1 -D_REENTRANT"),
               "freetype2.pc": ("freetype2", "FreeType 2", "22.1.16", "-lfreetype", f"-I{inc_dir}/freetype2"),
-              "glesv2.pc": ("glesv2", "OpenGL ES 2.0", "2.0", "-lGLESv2 -ldl", f"-I{inc_dir}"),
+              "glesv2.pc": ("glesv2", "OpenGL ES 2.0", "2.0", "-lGLESv2 -ldl", ""),
+              "egl.pc": ("egl", "EGL", "1.4", "-lEGL -ldl", ""),
           }
           for fn, (nm, desc, ver, libs, cfl) in pcs.items():
-              open(os.path.join(pc_dir, fn), "w").write(
-                  f"prefix={sysroot}\nexec_prefix=${{prefix}}\nlibdir={lib_dir}\nincludedir={inc_dir}\n\n"
-                  f"Name: {nm}\nDescription: {desc}\nVersion: {ver}\nLibs: -L${{libdir}} {libs}\nCflags: -I${{includedir}} {cfl}\n"
-              )
+              pc_lines = [
+                  f"prefix={sysroot}",
+                  f"exec_prefix={sysroot}",
+                  f"libdir={lib_dir}",
+                  f"includedir={inc_dir}",
+                  "",
+                  f"Name: {nm}",
+                  f"Description: {desc}",
+                  f"Version: {ver}",
+                  f"Libs: -L{lib_dir} {libs}",
+                  f"Cflags: -I{inc_dir} {cfl}".strip(),
+                  "",
+              ]
+              open(os.path.join(pc_dir, fn), "w").write("\n".join(pc_lines))
 
-          # Write sdl-config wrapper in /tmp/armel_sysroot/bin so ./configure finds SDL 1.2 headers/libs
           bin_dir = os.path.join(sysroot, "bin")
           os.makedirs(bin_dir, exist_ok=True)
           sdl_cfg = os.path.join(bin_dir, "sdl-config")
@@ -1095,10 +1130,6 @@ jobs:
           assert m_st, "struct gfx_ctx_driver not found!"
           st_body = re.sub(r"/\*.*?\*/", "", m_st.group(1), flags=re.S)
           st_body = re.sub(r"//[^\n]*", "", st_body)
-
-          # Verify expected standard v1.9.7 mali_fbdev_ctx.c template for exact signature parity
-          mali_c = open("/work/ra_src/gfx/drivers_context/mali_fbdev_ctx.c", "r", encoding="utf-8").read()
-          print("[RetroArch] Verified mali_fbdev_ctx.c reference in ra_src")
 
           vr5_ctx_c = r'''/* RetroArch Native Nexell VR5 GLES2 Context Driver for LeapsterGS */
           #include <stdlib.h>
@@ -1248,41 +1279,10 @@ jobs:
           }
 
           const gfx_ctx_driver_t gfx_ctx_vr5 = {
-             vr5_ctx_init,
-             vr5_ctx_destroy,
-             vr5_ctx_get_api,
-             vr5_ctx_bind_api,
-             vr5_ctx_swap_interval,
-             vr5_ctx_set_video_mode,
-             vr5_ctx_get_video_size,
-             vr5_ctx_get_refresh_rate,
-             NULL, /* get_video_output_size */
-             NULL, /* get_video_output_prev */
-             NULL, /* get_video_output_next */
-             NULL, /* get_metrics */
-             NULL, /* translate_aspect */
-             NULL, /* update_window_title */
-             vr5_ctx_check_window,
-             NULL, /* set_resize */
-             vr5_ctx_has_focus,
-             vr5_ctx_suppress_screensaver,
-             false, /* has_windowed */
-             vr5_ctx_swap_buffers,
-             vr5_ctx_input_driver,
-             vr5_ctx_get_proc_address,
-             NULL, /* image_buffer_init */
-             NULL, /* image_buffer_write */
-             NULL, /* show_mouse */
-             "vr5",
-             vr5_ctx_get_flags,
-             vr5_ctx_set_flags,
-             vr5_ctx_bind_hw_render,
-             NULL, /* get_context_data */
-             NULL  /* make_current */
+             .ident = "vr5"
           };
           '''
 
-          # Match exact field count/names against struct gfx_ctx_driver in video_context_driver.h using designated initializers!
           field_names = []
           for raw_stmt in st_body.split(";"):
               s = " ".join(raw_stmt.strip().split())
@@ -1319,10 +1319,7 @@ jobs:
               "set_flags": "vr5_ctx_set_flags",
               "bind_hw_render": "vr5_ctx_bind_hw_render",
           }
-          desig = []
-          for fnm in field_names:
-              val = fmap.get(fnm, "NULL")
-              desig.append(f"   .{fnm} = {val},")
+          desig = [f"   .{fnm} = {fmap.get(fnm, 'NULL')}," for fnm in field_names]
           vr5_ctx_c = re.sub(
               r"const gfx_ctx_driver_t gfx_ctx_vr5 = \{.*?\};",
               "const gfx_ctx_driver_t gfx_ctx_vr5 = {\n" + "\n".join(desig) + "\n};",
@@ -1331,7 +1328,6 @@ jobs:
           )
           open("/work/ra_src/gfx/drivers_context/vr5_ctx.c", "w", encoding="utf-8").write(vr5_ctx_c)
 
-          # Register extern gfx_ctx_vr5 in video_context_driver.h, video_context_driver.c, and Makefile.common
           if "gfx_ctx_vr5" not in vcd_h:
               vcd_h_new, n_vh = re.subn(
                   r"(extern\s+const\s+gfx_ctx_driver_t\s+gfx_ctx_[A-Za-z0-9_]+\s*;)",
@@ -1344,11 +1340,11 @@ jobs:
           vcd_c_path = "/work/ra_src/gfx/video_context_driver.c"
           vcd_c = open(vcd_c_path, "r", encoding="utf-8").read()
           vcd_c_new, n_vc = re.subn(
-              r"(static\s+const\s+gfx_ctx_driver_t\s*\*\s*gfx_ctx_gl_drivers\s*\[\s*\]\s*=\s*\{)",
+              r"(static\s+const\s+gfx_ctx_driver_t\s*\*\s*gfx_ctx_(?:gl_)?drivers\s*\[\s*\]\s*=\s*\{)",
               r"\1\n   &gfx_ctx_vr5,",
-              vcd_c, count=1
+              vcd_c
           )
-          assert n_vc == 1, "gfx_ctx_gl_drivers[] not found in video_context_driver.c"
+          assert n_vc >= 1, "gfx_ctx_*drivers[] not found in video_context_driver.c"
           open(vcd_c_path, "w", encoding="utf-8").write(vcd_c_new)
 
           mk_path = "/work/ra_src/Makefile.common"
@@ -1360,13 +1356,14 @@ jobs:
           )
           assert n_mk == 1, "gfx/video_context_driver.o not found in Makefile.common"
           open(mk_path, "w", encoding="utf-8").write(mk_new)
-          print("[RetroArch] Registered gfx_ctx_vr5 at index 0 of gfx_ctx_gl_drivers[]")
+          print(f"[RetroArch] Registered gfx_ctx_vr5 in {n_vc} context driver table(s)")
 
           # 5. Patch input/drivers/linuxraw_input.c to add native libts.so.0 touchscreen RETRO_DEVICE_POINTER support
           lr_in_path = "/work/ra_src/input/drivers/linuxraw_input.c"
           if os.path.exists(lr_in_path):
               lri = open(lr_in_path, "r", encoding="utf-8").read()
-              ts_helper = r'''
+              if "ts_setup" not in lri:
+                  ts_helper = r'''
           #include <dlfcn.h>
           #include <sys/time.h>
           #include <unistd.h>
@@ -1419,24 +1416,24 @@ jobs:
              return 0;
           }
           '''
-              m_poll = re.search(r"(static\s+void\s+linuxraw_input_poll\s*\(\s*void\s*\*\s*\w+\s*\)\s*\{)", lri)
-              m_ptr  = re.search(r"(case\s+RETRO_DEVICE_POINTER\s*:|case\s+RARCH_DEVICE_POINTER_SCREEN\s*:)", lri)
-              if m_poll:
-                  lri = lri[:m_poll.start()] + ts_helper + "\n" + lri[m_poll.start():m_poll.end()] + "\n   leap_ra_poll_tslib();" + lri[m_poll.end():]
-                  if m_ptr:
-                      lri = re.sub(
-                          r"(case\s+RETRO_DEVICE_POINTER\s*:\s*(?:case\s+RARCH_DEVICE_POINTER_SCREEN\s*:)?)",
-                          r"\1\n         if (g_ra_ts_dev) return leap_ra_pointer_state(id);",
-                          lri, count=1
-                      )
-                  else:
-                      lri = re.sub(
-                          r"(switch\s*\(\s*device\s*\)\s*\{)",
-                          r"\1\n      case RETRO_DEVICE_POINTER:\n      case RARCH_DEVICE_POINTER_SCREEN:\n         return leap_ra_pointer_state(id);",
-                          lri, count=1
-                      )
-                  open(lr_in_path, "w", encoding="utf-8").write(lri)
-                  print("[RetroArch] Added native libts.so.0 touchscreen RETRO_DEVICE_POINTER support to linuxraw_input.c")
+                  m_poll = re.search(r"(static\s+void\s+linuxraw_input_poll\s*\(\s*void\s*\*\s*\w+\s*\)\s*\{)", lri)
+                  m_ptr  = re.search(r"(case\s+RETRO_DEVICE_POINTER\s*:|case\s+RARCH_DEVICE_POINTER_SCREEN\s*:)", lri)
+                  if m_poll:
+                      lri = lri[:m_poll.start()] + ts_helper + "\n" + lri[m_poll.start():m_poll.end()] + "\n   leap_ra_poll_tslib();" + lri[m_poll.end():]
+                      if m_ptr:
+                          lri = re.sub(
+                              r"(case\s+RETRO_DEVICE_POINTER\s*:\s*(?:case\s+RARCH_DEVICE_POINTER_SCREEN\s*:)?)",
+                              r"\1\n         if (g_ra_ts_dev) return leap_ra_pointer_state(id);",
+                              lri, count=1
+                          )
+                      else:
+                          lri = re.sub(
+                              r"(switch\s*\(\s*device\s*\)\s*\{)",
+                              r"\1\n      case RETRO_DEVICE_POINTER:\n      case RARCH_DEVICE_POINTER_SCREEN:\n         return leap_ra_pointer_state(id);",
+                              lri, count=1
+                          )
+                      open(lr_in_path, "w", encoding="utf-8").write(lri)
+                      print("[RetroArch] Added native libts.so.0 touchscreen RETRO_DEVICE_POINTER support to linuxraw_input.c")
           PY_SYSROOT
 
           # 6. Configure & Build RetroArch v1.9.7 for ARMv7 Cortex-A9 VFPv3-D16 softfp
@@ -1457,7 +1454,7 @@ jobs:
             --host=arm-linux-gnueabi \
             --disable-neon \
             --enable-opengles \
-            --disable-egl \
+            --disable-udev \
             --disable-kms \
             --disable-x11 \
             --disable-wayland \
@@ -1479,16 +1476,16 @@ jobs:
             --enable-builtinzlib \
             --enable-rgui 2>&1 | tee /work/build_retroarch_vr5.log
 
-          # Enforce exact OpenGL ES 2.0 + VR5 static bridge flags in config.mk & config.h
+          # Enforce exact OpenGL ES 2.0 + VR5 static bridge flags in config.mk & config.h (disable generic HAVE_EGL)
           python3 - << 'PY_CFGMK'
+          import re
           mk = open("/work/ra_src/config.mk", "r").read()
           def set_mk(txt, k, v):
               if re.search(rf"^{k}\s*:?=", txt, re.M):
                   return re.sub(rf"^{k}\s*:?=.*$", f"{k} = {v}", txt, flags=re.M)
               return txt + f"\n{k} = {v}\n"
-          import re
           for k, v in [("HAVE_OPENGLES", "1"), ("HAVE_OPENGLES2", "1"), ("HAVE_GLSL", "1"),
-                       ("HAVE_EGL", "0"), ("HAVE_ALSA", "1"), ("HAVE_SDL", "1"),
+                       ("HAVE_EGL", "0"), ("HAVE_UDEV", "0"), ("HAVE_ALSA", "1"), ("HAVE_SDL", "1"),
                        ("HAVE_FREETYPE", "1"), ("HAVE_RGUI", "1"), ("HAVE_THREADS", "1"),
                        ("HAVE_ZLIB", "1"), ("HAVE_BUILTINZLIB", "1"), ("HAVE_RPNG", "1"), ("HAVE_NEON", "0")]:
               mk = set_mk(mk, k, v)
@@ -1498,7 +1495,7 @@ jobs:
           for d in ("HAVE_OPENGLES", "HAVE_OPENGLES2", "HAVE_GLSL", "HAVE_RGUI", "HAVE_ALSA", "HAVE_SDL", "HAVE_FREETYPE"):
               if f"#define {d} " not in ch:
                   ch += f"\n#ifndef {d}\n#define {d} 1\n#endif\n"
-          ch += "\n#undef HAVE_EGL\n#undef __ARM_NEON__\n#undef __ARM_NEON\n"
+          ch += "\n#undef HAVE_EGL\n#undef HAVE_UDEV\n#undef __ARM_NEON__\n#undef __ARM_NEON\n"
           open("/work/ra_src/config.h", "w").write(ch)
           print("[RetroArch] Locked config.mk & config.h for VR5 GLES2 + ALSA + SDL + FreeType + RGUI")
           PY_CFGMK
@@ -1604,6 +1601,11 @@ jobs:
             echo "[CONFIG] Updated $CFG -> video_driver=\"gl\", video_context_driver=\"vr5\", 59.8261 Hz"
           fi
 
+          # Immediately restore fb0 (and blank fb1/fb2) in case a prior probe left fb1 active
+          echo 1 > /sys/devices/platform/lf2000-fb.0/graphics/fb1/blank 2>/dev/null || true
+          echo 1 > /sys/devices/platform/lf2000-fb.0/graphics/fb2/blank 2>/dev/null || true
+          echo 0 > /sys/devices/platform/lf2000-fb.0/graphics/fb0/blank 2>/dev/null || true
+
           sync
           echo "[DONE] Launch any game from GMenuNX! (1st launch builds /configs/.config/retroarch/vr5_cache_v50 in ~5s; warm launches take <0.15s)"
           INST_EOF
@@ -1621,6 +1623,9 @@ jobs:
             cp -f /configs/.config/retroarch/retroarch.cfg.stock_bak /configs/.config/retroarch/retroarch.cfg
             echo "[RESTORED] /configs/.config/retroarch/retroarch.cfg"
           fi
+          echo 1 > /sys/devices/platform/lf2000-fb.0/graphics/fb1/blank 2>/dev/null || true
+          echo 1 > /sys/devices/platform/lf2000-fb.0/graphics/fb2/blank 2>/dev/null || true
+          echo 0 > /sys/devices/platform/lf2000-fb.0/graphics/fb0/blank 2>/dev/null || true
           sync
           echo "[DONE] Stock RetroArch restored."
           REST_EOF
