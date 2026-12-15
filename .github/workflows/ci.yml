@@ -431,9 +431,7 @@ jobs:
             -static-libgcc /tmp/vr5_cc_wrap.c -o /tmp/vr5_cc_wrap
           arm-linux-gnueabi-strip --strip-unneeded /tmp/vr5_cc_wrap
 
-          # 3. Build ARM softfp sysroot (/tmp/armel_sysroot), VR5 GLES2 static bridge (libGLESv2.a),
-          #    native RetroArch gfx_ctx_vr5 driver, and linuxraw libts.so.0 touchscreen pointer hook
-          #    (100% Python 3.6 compatible for Ubuntu 18.04!)
+          # 3. Build ARM softfp sysroot (/tmp/armel_sysroot) & VR5 GLES2 static bridge (libGLESv2.a)
           python3 - << 'PY_SYSROOT'
           import glob, os, re, shutil, subprocess
 
@@ -1088,7 +1086,6 @@ jobs:
           ], check=True)
           subprocess.run(["arm-linux-gnueabi-ar", "rcs", os.path.join(lib_dir, "libGLESv2.a"), "/tmp/vr5_gles2_bridge.o"], check=True)
 
-          # Build configure-time libEGL.a stub with all standard EGL 1.4 symbols so ./configure --enable-opengles passes check_lib
           egl_syms = [
               "eglGetDisplay", "eglInitialize", "eglTerminate", "eglGetConfigs", "eglChooseConfig",
               "eglGetConfigAttrib", "eglCreateWindowSurface", "eglCreatePbufferSurface", "eglCreatePixmapSurface",
@@ -1107,7 +1104,6 @@ jobs:
           subprocess.run(["arm-linux-gnueabi-ar", "rcs", os.path.join(lib_dir, "libEGL.a"), "/tmp/egl_cfg_stub.o"], check=True)
           print(f"[VR5Bridge] Built libGLESv2.a ({len(protos)} GLES2 entrypoints) + configure-time libEGL.a")
 
-          # Write pkg-config .pc files using direct literal paths
           pcs = {
               "alsa.pc": ("alsa", "ALSA", "1.1.3", "-lasound", ""),
               "sdl.pc": ("sdl", "SDL", "1.2.15", "-lSDL -lpthread", f"-I{inc_dir}/SDL -D_GNU_SOURCE=1 -D_REENTRANT"),
@@ -1150,16 +1146,162 @@ jobs:
               lp = os.path.join(bin_dir, dst_name)
               if os.path.exists(lp): os.unlink(lp)
               os.symlink(target, lp)
+          PY_SYSROOT
 
-          # 4. Parse exact struct gfx_ctx_driver parameter signatures from gfx/video_context_driver.h & generate vr5_ctx.c
-          vcd_h_path = "/work/ra_src/gfx/video_context_driver.h"
-          vcd_h = open(vcd_h_path, "r", encoding="utf-8").read()
-          m_st = re.search(r"struct\s+gfx_ctx_driver\s*\{(.*?)\}\s*(?:gfx_ctx_driver_t)?\s*;", vcd_h, re.S)
-          assert m_st, "struct gfx_ctx_driver not found!"
-          st_body = re.sub(r"/\*.*?\*/", "", m_st.group(1), flags=re.S)
-          st_body = re.sub(r"//[^\n]*", "", st_body)
+          # 4. Configure RetroArch v1.9.7 for ARMv7 Cortex-A9 VFPv3-D16 softfp
+          #    (Filter flags dynamically against qb/config.params.sh so no unknown option can ever fail)
+          cd /work/ra_src
+          export PATH="/tmp/armel_sysroot/bin:$PATH"
+          export PKG_CONFIG_PATH="/tmp/armel_sysroot/lib/pkgconfig"
+          export PKG_CONFIG_LIBDIR="/tmp/armel_sysroot/lib/pkgconfig"
+          export CC="arm-linux-gnueabi-gcc-8"
+          export CXX="arm-linux-gnueabi-g++-8"
+          export AR="arm-linux-gnueabi-ar"
+          export RANLIB="arm-linux-gnueabi-ranlib"
+          A9_FLAGS="-mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -O3 -ffast-math -fdata-sections -ffunction-sections -U__ARM_NEON -U__ARM_NEON__ -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector -I/tmp/armel_sysroot/include -I/tmp/armel_sysroot/include/freetype2 -I/tmp/armel_sysroot/include/SDL"
+          export CFLAGS="$A9_FLAGS"
+          export CXXFLAGS="$A9_FLAGS"
+          export LDFLAGS="-L/tmp/armel_sysroot/lib -Wl,--gc-sections"
 
-          pure_kw = {"void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "bool", "const", "struct", "enum"}
+          CFG_OPTS=$(python3 - << 'PY_CFG_ARGS'
+          import re
+          qp = open("/work/ra_src/qb/config.params.sh", "r", encoding="utf-8", errors="replace").read()
+          known = set(m.group(1).lower() for m in re.finditer(r"^HAVE_([A-Z0-9_]+)=", qp, re.M))
+          wanted = [
+              ("disable", "neon"),
+              ("enable",  "opengles"),
+              ("disable", "opengles3"),
+              ("disable", "opengles3_1"),
+              ("disable", "opengles3_2"),
+              ("disable", "opengl1"),
+              ("disable", "opengl_core"),
+              ("disable", "vulkan"),
+              ("disable", "glslang"),
+              ("disable", "spirv_cross"),
+              ("disable", "slang"),
+              ("disable", "udev"),
+              ("disable", "kms"),
+              ("disable", "x11"),
+              ("disable", "wayland"),
+              ("disable", "qt"),
+              ("disable", "sdl2"),
+              ("disable", "pulse"),
+              ("disable", "oss"),
+              ("disable", "jack"),
+              ("disable", "al"),
+              ("disable", "roar"),
+              ("disable", "coreaudio"),
+              ("disable", "v4l2"),
+              ("disable", "ssl"),
+              ("disable", "dbus"),
+              ("disable", "systemd"),
+              ("enable",  "sdl"),
+              ("enable",  "alsa"),
+              ("enable",  "freetype"),
+              ("enable",  "threads"),
+              ("enable",  "builtinzlib"),
+              ("enable",  "rgui"),
+          ]
+          out = ["--host=arm-linux-gnueabi"]
+          for mode, opt in wanted:
+              if opt in known:
+                  out.append(f"--{mode}-{opt}")
+          print(" ".join(out))
+          PY_CFG_ARGS
+          )
+          echo "[Configure] Running ./configure $CFG_OPTS"
+          ./configure $CFG_OPTS 2>&1 | tee /work/build_retroarch_vr5.log
+
+          echo "{ leap_vr5_host_get_egl; };" > /tmp/vr5_export.syms
+
+          # 5. Lock config.mk & config.h for VR5 GLES2 + ALSA + SDL + FreeType + RGUI (disable generic HAVE_EGL/GL3/GL1)
+          python3 - << 'PY_CFGMK'
+          import re
+          mk = open("/work/ra_src/config.mk", "r").read()
+          def set_mk(txt, k, v):
+              if re.search(rf"^{k}\s*:?=", txt, re.M):
+                  return re.sub(rf"^{k}\s*:?=.*$", f"{k} = {v}", txt, flags=re.M)
+              return txt + f"\n{k} = {v}\n"
+          for k, v in [
+              ("HAVE_OPENGLES", "1"), ("HAVE_OPENGLES2", "1"), ("HAVE_GLSL", "1"),
+              ("HAVE_OPENGL1", "0"), ("HAVE_OPENGL_CORE", "0"), ("HAVE_OPENGLES3", "0"),
+              ("HAVE_VULKAN", "0"), ("HAVE_SLANG", "0"), ("HAVE_GLSLANG", "0"), ("HAVE_SPIRV_CROSS", "0"),
+              ("HAVE_EGL", "0"), ("HAVE_UDEV", "0"), ("HAVE_ALSA", "1"), ("HAVE_SDL", "1"),
+              ("HAVE_FREETYPE", "1"), ("HAVE_RGUI", "1"), ("HAVE_THREADS", "1"),
+              ("HAVE_ZLIB", "1"), ("HAVE_BUILTINZLIB", "1"), ("HAVE_RPNG", "1"), ("HAVE_NEON", "0"),
+              ("EGL_LIBS", ""),
+              ("GLES_LIBS", "/tmp/armel_sysroot/lib/libGLESv2.a /tmp/leap_glibc218_shim.o -Wl,--dynamic-list=/tmp/vr5_export.syms -ldl"),
+          ]:
+              mk = set_mk(mk, k, v)
+          mk += "\nLDFLAGS += /tmp/leap_glibc218_shim.o -Wl,--dynamic-list=/tmp/vr5_export.syms\n"
+          mk += "LIBS += /tmp/armel_sysroot/lib/libGLESv2.a -ldl -lm -lpthread -lrt\n"
+          open("/work/ra_src/config.mk", "w").write(mk)
+
+          ch = open("/work/ra_src/config.h", "r").read()
+          for d in ("HAVE_OPENGLES", "HAVE_OPENGLES2", "HAVE_GLSL", "HAVE_RGUI", "HAVE_ALSA", "HAVE_SDL", "HAVE_FREETYPE"):
+              if f"#define {d} " not in ch:
+                  ch += f"\n#ifndef {d}\n#define {d} 1\n#endif\n"
+          ch += (
+              "\n#undef HAVE_EGL\n#undef HAVE_UDEV\n#undef HAVE_OPENGL1\n#undef HAVE_OPENGL_CORE\n"
+              "#undef HAVE_OPENGLES3\n#undef HAVE_VULKAN\n#undef HAVE_SLANG\n#undef HAVE_GLSLANG\n"
+              "#undef HAVE_SPIRV_CROSS\n#undef __ARM_NEON__\n#undef __ARM_NEON\n"
+          )
+          open("/work/ra_src/config.h", "w").write(ch)
+          print("[RetroArch] Locked config.mk & config.h for VR5 GLES2 + ALSA + SDL + FreeType + RGUI")
+          PY_CFGMK
+
+          # 6. Preprocess real gfx/video_driver.h with arm-linux-gnueabi-gcc-8 -E + config.h,
+          #    generate & pre-flight compile gfx/drivers_context/vr5_ctx.c, register in gfx/video_driver.c & Makefile.common,
+          #    and add native libts.so.0 touchscreen pointer hook to input/drivers/linuxraw_input.c
+          python3 - << 'PY_RA_PATCH'
+          import glob, os, re, subprocess
+
+          cand_hdrs = [
+              "/work/ra_src/gfx/video_driver.h",
+              "/work/ra_src/gfx/video_context_driver.h",
+          ] + sorted(glob.glob("/work/ra_src/gfx/*.h"))
+          vcd_h_path = None
+          for hp in cand_hdrs:
+              if os.path.exists(hp):
+                  txt = open(hp, "r", encoding="utf-8", errors="replace").read()
+                  if re.search(r"\bstruct\s+gfx_ctx_driver\b", txt):
+                      vcd_h_path = hp
+                      break
+          assert vcd_h_path, "struct gfx_ctx_driver not found in /work/ra_src/gfx/*.h!"
+          rel_inc = "../" + os.path.basename(vcd_h_path)
+          print(f"[RetroArch] Found struct gfx_ctx_driver in {vcd_h_path} (include: {rel_inc})")
+
+          a9_cc_base = [
+              "arm-linux-gnueabi-gcc-8",
+              "-mcpu=cortex-a9", "-mtune=cortex-a9", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-marm",
+              "-U__ARM_NEON", "-U__ARM_NEON__", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-fno-stack-protector",
+              "-DHAVE_CONFIG_H",
+              "-I/work/ra_src", "-I/work/ra_src/gfx", "-I/work/ra_src/libretro-common/include",
+              "-I/tmp/armel_sysroot/include", "-I/tmp/armel_sysroot/include/freetype2", "-I/tmp/armel_sysroot/include/SDL",
+          ]
+          pp_txt = subprocess.check_output(
+              a9_cc_base + ["-E", "-P", "-include", "/work/ra_src/config.h", vcd_h_path]
+          ).decode("utf-8", "replace")
+
+          m_start = re.search(r"\bstruct\s+gfx_ctx_driver\s*\{", pp_txt)
+          assert m_start, "struct gfx_ctx_driver { not found in preprocessed header!"
+          b_start = m_start.end()
+          depth = 1
+          pos = b_start
+          while pos < len(pp_txt) and depth > 0:
+              ch_c = pp_txt[pos]
+              if ch_c == "{":
+                  depth += 1
+              elif ch_c == "}":
+                  depth -= 1
+              pos += 1
+          st_body = pp_txt[b_start:pos - 1]
+
+          pure_kw = {
+              "void", "char", "short", "int", "long", "float", "double",
+              "signed", "unsigned", "bool", "_Bool", "const", "volatile", "restrict",
+              "struct", "enum"
+          }
           members = []
           for raw_stmt in st_body.split(";"):
               s = " ".join(raw_stmt.strip().split())
@@ -1195,40 +1337,44 @@ jobs:
                   if ms:
                       members.append(("val", ms.group("type").strip(), ms.group("name").strip(), []))
 
-          ctx_out = [r'''/* RetroArch Native Nexell VR5 GLES2 Context Driver for LeapsterGS */
-          #include <stdlib.h>
-          #include <string.h>
-          #include <stdbool.h>
-          #include <stdint.h>
-
-          #ifdef HAVE_CONFIG_H
-          #include "../../config.h"
-          #endif
-
-          #include "../../configuration.h"
-          #include "../../verbosity.h"
-          #include "../video_context_driver.h"
-
-          extern bool vr5_bridge_ensure_init(bool want_hw_ctx);
-          extern void vr5_bridge_restore_fb0(void);
-          extern void vr5_bridge_set_swap_interval(unsigned interval);
-          extern void vr5_bridge_bind_hw_render(bool enable);
-          extern void vr5_bridge_swap_buffers(void);
-          extern void (*vr5_bridge_get_proc_address(const char *sym))(void);
-
-          typedef struct vr5_ctx_data {
-             bool use_hw_ctx;
-             unsigned width;
-             unsigned height;
-          } vr5_ctx_data_t;
-
-          static enum gfx_ctx_api vr5_api = GFX_CTX_OPENGL_ES_API;
-          ''']
+          ctx_out = [
+              "/* RetroArch Native Nexell VR5 GLES2 Context Driver for LeapsterGS */",
+              "#include <stdlib.h>",
+              "#include <string.h>",
+              "#include <stdbool.h>",
+              "#include <stdint.h>",
+              "",
+              "#ifdef HAVE_CONFIG_H",
+              "#include \"../../config.h\"",
+              "#endif",
+              "",
+              "#include \"../../configuration.h\"",
+              "#include \"../../verbosity.h\"",
+              f"#include \"{rel_inc}\"",
+              "",
+              "extern bool vr5_bridge_ensure_init(bool want_hw_ctx);",
+              "extern void vr5_bridge_restore_fb0(void);",
+              "extern void vr5_bridge_set_swap_interval(unsigned interval);",
+              "extern void vr5_bridge_bind_hw_render(bool enable);",
+              "extern void vr5_bridge_swap_buffers(void);",
+              "extern void (*vr5_bridge_get_proc_address(const char *sym))(void);",
+              "",
+              "typedef struct vr5_ctx_data {",
+              "   bool use_hw_ctx;",
+              "   unsigned width;",
+              "   unsigned height;",
+              "} vr5_ctx_data_t;",
+              "",
+              "static enum gfx_ctx_api vr5_api = GFX_CTX_OPENGL_ES_API;",
+              "",
+          ]
 
           implemented = {
               "init", "destroy", "get_api", "bind_api", "swap_interval",
               "set_video_mode", "get_video_size", "refresh_rate_get", "get_refresh_rate",
-              "check_window", "has_focus", "suppress_screensaver", "swap_buffers",
+              "get_video_output_size", "get_video_output_prev", "get_video_output_next",
+              "translate_aspect", "update_window_title", "check_window", "set_resize",
+              "has_focus", "suppress_screensaver", "swap_buffers",
               "input_driver", "get_proc_address", "show_mouse",
               "get_flags", "set_flags", "bind_hw_render"
           }
@@ -1240,11 +1386,8 @@ jobs:
                       desig.append(f"   .{name} = false,")
                   elif name == "ident":
                       desig.append(f'   .{name} = "vr5",')
-                  else:
-                      desig.append(f"   .{name} = 0,")
                   continue
               if name not in implemented:
-                  desig.append(f"   .{name} = NULL,")
                   continue
 
               fn_sym = f"vr5_ctx_{name}"
@@ -1285,7 +1428,7 @@ jobs:
                       "   vr5->width = 320; vr5->height = 240;\n"
                       "   return vr5_bridge_ensure_init(vr5->use_hw_ctx);"
                   )
-              elif name == "get_video_size":
+              elif name in ("get_video_size", "get_video_output_size"):
                   d_p, w_p, h_p = params[0][1], params[1][1], params[2][1]
                   body_c = (
                       f"   {vcasts}\n"
@@ -1293,6 +1436,22 @@ jobs:
                       f"   if ({w_p}) *{w_p} = vr5 ? vr5->width  : 320;\n"
                       f"   if ({h_p}) *{h_p} = vr5 ? vr5->height : 240;"
                   )
+              elif name in ("get_video_output_prev", "get_video_output_next", "update_window_title", "show_mouse", "set_flags"):
+                  if ret in ("bool", "_Bool"):
+                      body_c = f"   {vcasts}\n   return false;"
+                  else:
+                      body_c = f"   {vcasts}"
+              elif name == "set_resize":
+                  if ret in ("bool", "_Bool"):
+                      body_c = f"   {vcasts}\n   return false;"
+                  else:
+                      body_c = f"   {vcasts}"
+              elif name == "translate_aspect":
+                  if len(params) >= 3:
+                      w_p, h_p = params[1][1], params[2][1]
+                      body_c = f"   {vcasts}\n   return ({h_p} > 0) ? ((float){w_p} / (float){h_p}) : (4.0f / 3.0f);"
+                  else:
+                      body_c = f"   {vcasts}\n   return 4.0f / 3.0f;"
               elif name in ("refresh_rate_get", "get_refresh_rate"):
                   body_c = f"   {vcasts}\n   return 60.132f;"
               elif name == "check_window":
@@ -1316,12 +1475,8 @@ jobs:
               elif name == "get_proc_address":
                   sym_p = params[0][1]
                   body_c = f"   return ({ret})vr5_bridge_get_proc_address({sym_p});"
-              elif name == "show_mouse":
-                  body_c = f"   {vcasts}"
               elif name == "get_flags":
                   body_c = f"   {vcasts}\n   return 0;"
-              elif name == "set_flags":
-                  body_c = f"   {vcasts}"
               elif name == "bind_hw_render":
                   d_p, en_p = params[0][1], params[-1][1]
                   body_c = (
@@ -1337,44 +1492,57 @@ jobs:
               desig.append(f"   .{name} = {fn_sym},")
 
           ctx_out.append("const gfx_ctx_driver_t gfx_ctx_vr5 = {\n" + "\n".join(desig) + "\n};\n")
-          open("/work/ra_src/gfx/drivers_context/vr5_ctx.c", "w", encoding="utf-8").write("\n".join(ctx_out))
-          print(f"[RetroArch] Generated vr5_ctx.c matching all {len(members)} struct gfx_ctx_driver members")
+          vr5_ctx_path = "/work/ra_src/gfx/drivers_context/vr5_ctx.c"
+          open(vr5_ctx_path, "w", encoding="utf-8").write("\n".join(ctx_out))
 
-          if "gfx_ctx_vr5" not in vcd_h:
+          vcd_h_raw = open(vcd_h_path, "r", encoding="utf-8", errors="replace").read()
+          if "gfx_ctx_vr5" not in vcd_h_raw:
               vcd_h_new, n_vh = re.subn(
-                  r"(extern\s+const\s+gfx_ctx_driver_t\s+gfx_ctx_[A-Za-z0-9_]+\s*;)",
+                  r"(extern\s+const\s+gfx_ctx_driver_t\s+gfx_ctx_null\s*;)",
                   r"extern const gfx_ctx_driver_t gfx_ctx_vr5;\n\1",
-                  vcd_h, count=1
+                  vcd_h_raw, count=1
               )
               if n_vh >= 1:
                   open(vcd_h_path, "w", encoding="utf-8").write(vcd_h_new)
 
-          vcd_c_path = "/work/ra_src/gfx/video_context_driver.c"
-          vcd_c = open(vcd_c_path, "r", encoding="utf-8").read()
-          vcd_c_new, n_vc = re.subn(
-              r"(static\s+const\s+gfx_ctx_driver_t\s*\*\s*(?:const\s+)?gfx_ctx_(?:gl_)?drivers\s*\[\s*\]\s*=\s*\{)",
-              r"extern const gfx_ctx_driver_t gfx_ctx_vr5;\n\1\n   &gfx_ctx_vr5,",
-              vcd_c
+          # Pre-flight compile check on vr5_ctx.c
+          subprocess.run(a9_cc_base + ["-O3", "-Wall", "-Wextra", "-Werror", "-c", vr5_ctx_path, "-o", "/tmp/vr5_ctx_preflight.o"], check=True)
+          print(f"[RetroArch] Generated & pre-flight compiled vr5_ctx.c ({len(desig)} designated members, {len(members)} total struct members)")
+
+          cand_cs = [
+              "/work/ra_src/gfx/video_driver.c",
+              "/work/ra_src/gfx/video_context_driver.c",
+          ] + sorted(glob.glob("/work/ra_src/gfx/*.c"))
+          patched_tables = 0
+          pat_tbl = re.compile(
+              r"(static\s+const\s+gfx_ctx_driver_t\s*\*\s*(?:const\s+)?gfx_ctx_[A-Za-z0-9_]*drivers\s*\[\s*\]\s*=\s*\{)",
+              re.S
           )
-          assert n_vc >= 1, "gfx_ctx_*drivers[] not found in video_context_driver.c"
-          open(vcd_c_path, "w", encoding="utf-8").write(vcd_c_new)
+          for cp in cand_cs:
+              if not os.path.exists(cp):
+                  continue
+              ctxt = open(cp, "r", encoding="utf-8", errors="replace").read()
+              if "&gfx_ctx_vr5" in ctxt:
+                  continue
+              cnew, n_sub = pat_tbl.subn(r"extern const gfx_ctx_driver_t gfx_ctx_vr5;\n\1\n   &gfx_ctx_vr5,", ctxt)
+              if n_sub >= 1:
+                  open(cp, "w", encoding="utf-8").write(cnew)
+                  patched_tables += n_sub
+                  print(f"[RetroArch] Registered &gfx_ctx_vr5 in {n_sub} table(s) inside {cp}")
+          assert patched_tables >= 1, "No gfx_ctx_*drivers[] table found in /work/ra_src/gfx/*.c!"
 
           mk_path = "/work/ra_src/Makefile.common"
-          mk_txt = open(mk_path, "r", encoding="utf-8").read()
-          mk_new, n_mk = re.subn(
-              r"(OBJ\s*\+=\s*gfx/video_context_driver\.o)",
-              r"\1 gfx/drivers_context/vr5_ctx.o",
-              mk_txt, count=1
-          )
-          assert n_mk == 1, "gfx/video_context_driver.o not found in Makefile.common"
-          open(mk_path, "w", encoding="utf-8").write(mk_new)
-          print(f"[RetroArch] Registered gfx_ctx_vr5 in {n_vc} context driver table(s)")
+          mk_txt = open(mk_path, "r", encoding="utf-8", errors="replace").read()
+          if "gfx/drivers_context/vr5_ctx.o" not in mk_txt:
+              mk_txt += "\nOBJ += gfx/drivers_context/vr5_ctx.o\n"
+              open(mk_path, "w", encoding="utf-8").write(mk_txt)
+              print("[RetroArch] Appended OBJ += gfx/drivers_context/vr5_ctx.o to Makefile.common")
 
-          # 5. Patch input/drivers/linuxraw_input.c to add native libts.so.0 touchscreen RETRO_DEVICE_POINTER support
+          # Add native libts.so.0 touchscreen RETRO_DEVICE_POINTER support to linuxraw_input.c (with pre-flight compile check)
           lr_in_path = "/work/ra_src/input/drivers/linuxraw_input.c"
           if os.path.exists(lr_in_path):
-              lri = open(lr_in_path, "r", encoding="utf-8").read()
-              if "ts_setup" not in lri:
+              lri_orig = open(lr_in_path, "r", encoding="utf-8", errors="replace").read()
+              if "ts_setup" not in lri_orig:
                   ts_helper = r'''
           #include <dlfcn.h>
           #include <sys/time.h>
@@ -1436,6 +1604,7 @@ jobs:
              return 0;
           }
           '''
+                  lri = lri_orig
                   m_poll = re.search(r"(static\s+void\s+linuxraw_input_poll\s*\([^)]*\)\s*\{)", lri, re.S)
                   if m_poll:
                       lri = lri[:m_poll.start()] + ts_helper + "\n" + lri[m_poll.start():m_poll.end()] + "\n   leap_ra_poll_tslib();" + lri[m_poll.end():]
@@ -1448,86 +1617,20 @@ jobs:
                               hook = f"\n   if ((({dev_var} & 0xff) == RETRO_DEVICE_POINTER) && g_ra_ts_dev) return leap_ra_pointer_state({id_var});"
                               lri = lri[:m_st_fn.end()] + hook + lri[m_st_fn.end():]
                       open(lr_in_path, "w", encoding="utf-8").write(lri)
-                      print("[RetroArch] Added native libts.so.0 touchscreen RETRO_DEVICE_POINTER support to linuxraw_input.c")
-          PY_SYSROOT
+                      rc = subprocess.call(a9_cc_base + ["-O3", "-c", lr_in_path, "-o", "/tmp/lri_preflight.o"])
+                      if rc == 0:
+                          print("[RetroArch] Added & pre-flight compiled native libts.so.0 touchscreen RETRO_DEVICE_POINTER support in linuxraw_input.c")
+                      else:
+                          open(lr_in_path, "w", encoding="utf-8").write(lri_orig)
+                          print("[RetroArch] Reverted optional linuxraw_input.c tslib patch (core tslib remains active)")
+          PY_RA_PATCH
 
-          # 6. Configure & Build RetroArch v1.9.7 for ARMv7 Cortex-A9 VFPv3-D16 softfp
-          cd /work/ra_src
-          export PATH="/tmp/armel_sysroot/bin:$PATH"
-          export PKG_CONFIG_PATH="/tmp/armel_sysroot/lib/pkgconfig"
-          export PKG_CONFIG_LIBDIR="/tmp/armel_sysroot/lib/pkgconfig"
-          export CC="arm-linux-gnueabi-gcc-8"
-          export CXX="arm-linux-gnueabi-g++-8"
-          export AR="arm-linux-gnueabi-ar"
-          export RANLIB="arm-linux-gnueabi-ranlib"
-          A9_FLAGS="-mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -O3 -ffast-math -fdata-sections -ffunction-sections -U__ARM_NEON -U__ARM_NEON__ -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector -I/tmp/armel_sysroot/include -I/tmp/armel_sysroot/include/freetype2 -I/tmp/armel_sysroot/include/SDL"
-          export CFLAGS="$A9_FLAGS"
-          export CXXFLAGS="$A9_FLAGS"
-          export LDFLAGS="-L/tmp/armel_sysroot/lib -Wl,--gc-sections"
-
-          ./configure \
-            --host=arm-linux-gnueabi \
-            --disable-neon \
-            --enable-opengles \
-            --disable-udev \
-            --disable-kms \
-            --disable-x11 \
-            --disable-wayland \
-            --disable-vulkan \
-            --disable-opengl1 \
-            --disable-qt \
-            --disable-sdl2 \
-            --disable-pulse \
-            --disable-oss \
-            --disable-jack \
-            --disable-al \
-            --disable-roar \
-            --disable-coreaudio \
-            --disable-v4l2 \
-            --enable-sdl \
-            --enable-alsa \
-            --enable-freetype \
-            --enable-threads \
-            --enable-builtinzlib \
-            --enable-rgui 2>&1 | tee /work/build_retroarch_vr5.log
-
-          echo "{ leap_vr5_host_get_egl; };" > /tmp/vr5_export.syms
-
-          # Enforce exact OpenGL ES 2.0 + VR5 static bridge flags in config.mk & config.h (disable generic HAVE_EGL)
-          python3 - << 'PY_CFGMK'
-          import re
-          mk = open("/work/ra_src/config.mk", "r").read()
-          def set_mk(txt, k, v):
-              if re.search(rf"^{k}\s*:?=", txt, re.M):
-                  return re.sub(rf"^{k}\s*:?=.*$", f"{k} = {v}", txt, flags=re.M)
-              return txt + f"\n{k} = {v}\n"
-          for k, v in [
-              ("HAVE_OPENGLES", "1"), ("HAVE_OPENGLES2", "1"), ("HAVE_GLSL", "1"),
-              ("HAVE_EGL", "0"), ("HAVE_UDEV", "0"), ("HAVE_ALSA", "1"), ("HAVE_SDL", "1"),
-              ("HAVE_FREETYPE", "1"), ("HAVE_RGUI", "1"), ("HAVE_THREADS", "1"),
-              ("HAVE_ZLIB", "1"), ("HAVE_BUILTINZLIB", "1"), ("HAVE_RPNG", "1"), ("HAVE_NEON", "0"),
-              ("EGL_LIBS", ""),
-              ("GLES_LIBS", "/tmp/armel_sysroot/lib/libGLESv2.a /tmp/leap_glibc218_shim.o -Wl,--dynamic-list=/tmp/vr5_export.syms -ldl"),
-          ]:
-              mk = set_mk(mk, k, v)
-          mk += "\nLDFLAGS += /tmp/leap_glibc218_shim.o -Wl,--dynamic-list=/tmp/vr5_export.syms\n"
-          mk += "LIBS += /tmp/armel_sysroot/lib/libGLESv2.a -ldl -lm -lpthread -lrt\n"
-          open("/work/ra_src/config.mk", "w").write(mk)
-
-          ch = open("/work/ra_src/config.h", "r").read()
-          for d in ("HAVE_OPENGLES", "HAVE_OPENGLES2", "HAVE_GLSL", "HAVE_RGUI", "HAVE_ALSA", "HAVE_SDL", "HAVE_FREETYPE"):
-              if f"#define {d} " not in ch:
-                  ch += f"\n#ifndef {d}\n#define {d} 1\n#endif\n"
-          ch += "\n#undef HAVE_EGL\n#undef HAVE_UDEV\n#undef __ARM_NEON__\n#undef __ARM_NEON\n"
-          open("/work/ra_src/config.h", "w").write(ch)
-          print("[RetroArch] Locked config.mk & config.h for VR5 GLES2 + ALSA + SDL + FreeType + RGUI")
-          PY_CFGMK
-
+          # 7. Compile & Link Full RetroArch v1.9.7 Binary
           make -j"$(nproc)" V=1 2>&1 | tee -a /work/build_retroarch_vr5.log
 
           cp -f /work/ra_src/retroarch /work/out_pkg/retroarch
 
-          # 7. Strict Binary Audit Gate (Zero NEON, Zero Active d16-d31, GLIBC <= 2.18, Exact DT_NEEDED)
+          # 8. Strict Binary Audit Gate (Zero NEON, Zero Active d16-d31, GLIBC <= 2.18, Exact DT_NEEDED)
           {
             echo ""
             echo "=== FINAL RETROARCH VR5 BINARY AUDIT (PRE-STRIP) ==="
@@ -1573,7 +1676,7 @@ jobs:
           tail -n 35 /work/retroarch_vr5_build_audit.txt
           DOCKER_EOF
 
-          # 8. Package Safe Atomic Installer & 1-Command Stock Rollback Scripts
+          # 9. Package Safe Atomic Installer & 1-Command Stock Rollback Scripts
           cat << 'INST_EOF' > out_pkg/install_vr5_retroarch.sh
           #!/bin/sh
           set -e
