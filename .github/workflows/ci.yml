@@ -1,4 +1,4 @@
-name: Build Native VR5-GLES2 RetroArch v1.9.7 for LeapsterGS (Zero-Copy VMEM -> VFP /dev/fb0)
+name: Build Native VR5-GLES2 RetroArch v1.9.7 for LeapsterGS (Zero-Copy VMEM VFP /dev/fb0)
 
 on:
   workflow_dispatch:
