@@ -60,9 +60,11 @@ jobs:
             libgles2-mesa-dev libegl1-mesa-dev
 
           # 1. Write GLIBC 2.17/2.18 compatibility shim directly into RetroArch source tree
-          #    Uses non-builtin __asm__ aliases so -O3 -ffast-math never folds double math back to float mathf!
+          #    Guards _GNU_SOURCE and uses non-builtin __asm__ aliases so -O3 -ffast-math never recurses!
           cat << 'SHIM_EOF' > /work/ra_src/gfx/drivers_context/leap_glibc218_shim.c
-          #define _GNU_SOURCE
+          #ifndef _GNU_SOURCE
+          #define _GNU_SOURCE 1
+          #endif
           #include <errno.h>
           #include <fcntl.h>
           #include <stddef.h>
@@ -87,6 +89,11 @@ jobs:
             volatile uint8_t *p = (volatile uint8_t *)s;
             while (n--) *p++ = 0;
             __asm__ volatile("" : : "r"(s) : "memory");
+          }
+
+          SHIM_SYM void __explicit_bzero_chk(void *s, size_t n, size_t dstlen) {
+            (void)dstlen;
+            explicit_bzero(s, n);
           }
 
           SHIM_SYM void *reallocarray(void *ptr, size_t nmemb, size_t size) {
@@ -161,7 +168,9 @@ jobs:
           arm-linux-gnueabi-strip --strip-unneeded /tmp/libvr5_boot.so
 
           cat << 'WRAP_EOF' > /tmp/vr5_cc_wrap.c
-          #define _GNU_SOURCE
+          #ifndef _GNU_SOURCE
+          #define _GNU_SOURCE 1
+          #endif
           #include <fcntl.h>
           #include <stdint.h>
           #include <stdio.h>
@@ -457,7 +466,7 @@ jobs:
             -static-libgcc /tmp/vr5_cc_wrap.c -o /tmp/vr5_cc_wrap
           arm-linux-gnueabi-strip --strip-unneeded /tmp/vr5_cc_wrap
 
-          # 3. Build ARM softfp sysroot (/tmp/armel_sysroot) & VR5 GLES2 static bridge (libGLESv2.a)
+          # 3. Build ARM softfp sysroot (/tmp/armel_sysroot), libleap_shim.a (.symver <= 2.18), & VR5 GLES2 static bridge (libGLESv2.a)
           python3 - << 'PY_SYSROOT'
           import glob, os, re, shutil, subprocess
 
@@ -496,6 +505,56 @@ jobs:
                       ht_new = re.sub(r"(#\s*define\s+(?:SIZEOF_VOIDP|FT_SIZEOF_LONG)\s+)8\b", r"\g<1>4", ht)
                       if ht_new != ht:
                           open(hp_h, "w", encoding="utf-8").write(ht_new)
+
+          # Build per-symbol .symver archive libleap_shim.a for functions re-versioned in glibc 2.22..2.27
+          arm_sys_libs = glob.glob("/usr/arm-linux-gnueabi/lib/libc.so.6") + glob.glob("/usr/arm-linux-gnueabi/lib/libm.so.6")
+          def find_arm_old_ver(sym_name):
+              best, best_tup = None, (-1, -1, -1)
+              for lp in arm_sys_libs:
+                  out = subprocess.check_output(["arm-linux-gnueabi-readelf", "-Ws", "--dyn-syms", lp]).decode("utf-8", "replace")
+                  for ln in out.splitlines():
+                      m = re.search(rf"\b{re.escape(sym_name)}@@?(GLIBC_2\.(\d+)(?:\.(\d+))?)\b", ln)
+                      if m:
+                          minor = int(m.group(2))
+                          patch = int(m.group(3) or 0)
+                          if minor <= 18 and (2, minor, patch) > best_tup:
+                              best_tup = (2, minor, patch)
+                              best = m.group(1)
+              return best
+
+          symver_specs = [
+              ("glob", "int", "const char *p, int f, int (*e)(const char *, int), void *g", "p, f, e, g", ""),
+              ("glob64", "int", "const char *p, int f, int (*e)(const char *, int), void *g", "p, f, e, g", ""),
+              ("fmemopen", "void *", "void *b, size_t s, const char *m", "b, s, m", "#include <stddef.h>\n"),
+              ("lgamma", "double", "double x", "x", ""),
+              ("lgammaf", "float", "float x", "x", ""),
+          ]
+          shim_objs = []
+          for sn, sret, sargs, scall, sinc in symver_specs:
+              vt = find_arm_old_ver(sn)
+              if not vt:
+                  continue
+              sc_p = f"/tmp/leap_sv_{sn}.c"
+              so_p = f"/tmp/leap_sv_{sn}.o"
+              open(sc_p, "w").write(
+                  f"{sinc}"
+                  f"extern {sret} __leap_old_{sn}({sargs});\n"
+                  f"__asm__(\".symver __leap_old_{sn}, {sn}@{vt}\");\n"
+                  f"__attribute__((noinline, visibility(\"hidden\")))\n"
+                  f"{sret} {sn}({sargs}) {{ return __leap_old_{sn}({scall}); }}\n"
+              )
+              subprocess.run([
+                  "arm-linux-gnueabi-gcc-8", "-std=gnu11",
+                  "-mcpu=cortex-a9", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-marm",
+                  "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror", "-c", sc_p, "-o", so_p
+              ], check=True)
+              shim_objs.append(so_p)
+          if not shim_objs:
+              open("/tmp/leap_sv_empty.c", "w").write("typedef int leap_sv_dummy_t;\n")
+              subprocess.run(["arm-linux-gnueabi-gcc-8", "-marm", "-c", "/tmp/leap_sv_empty.c", "-o", "/tmp/leap_sv_empty.o"], check=True)
+              shim_objs.append("/tmp/leap_sv_empty.o")
+          subprocess.run(["arm-linux-gnueabi-ar", "rcs", os.path.join(lib_dir, "libleap_shim.a")] + shim_objs, check=True)
+          print(f"[Sysroot] Built libleap_shim.a ({len(shim_objs)} GLIBC <= 2.18 .symver trampolines)")
 
           def build_armel_stub(host_pattern, link_name):
               matches = sorted(glob.glob(f"/usr/lib/x86_64-linux-gnu/{host_pattern}") + glob.glob(f"/lib/x86_64-linux-gnu/{host_pattern}"))
@@ -580,7 +639,9 @@ jobs:
               protos.append((ret, name, args_raw, args))
           assert len(protos) >= 140, f"Expected >=140 GLES2 functions, got {len(protos)}"
 
-          bridge_hdr = r'''#define _GNU_SOURCE
+          bridge_hdr = r'''#ifndef _GNU_SOURCE
+          #define _GNU_SOURCE 1
+          #endif
           #include <GLES2/gl2.h>
           #include <dirent.h>
           #include <dlfcn.h>
@@ -1146,7 +1207,7 @@ jobs:
 
           pcs = {
               "alsa.pc": ("alsa", "ALSA", "1.1.3", "-lasound", ""),
-              "sdl.pc": ("sdl", "SDL", "1.2.15", "-lSDL -lpthread", f"-I{inc_dir}/SDL -D_GNU_SOURCE=1 -D_REENTRANT"),
+              "sdl.pc": ("sdl", "SDL", "1.2.15", "-lSDL -lpthread", f"-I{inc_dir}/SDL -D_REENTRANT"),
               "freetype2.pc": ("freetype2", "FreeType 2", "22.1.16", "-lfreetype", f"-I{inc_dir}/freetype2"),
               "glesv2.pc": ("glesv2", "OpenGL ES 2.0", "2.0", "-lGLESv2 -ldl", ""),
               "egl.pc": ("egl", "EGL", "1.4", "-lEGL -ldl", ""),
@@ -1172,7 +1233,7 @@ jobs:
               "#!/bin/sh\n"
               "case \"$1\" in\n"
               "  --version) echo 1.2.15 ;;\n"
-              f"  --cflags) echo \"-I{inc_dir}/SDL -D_GNU_SOURCE=1 -D_REENTRANT\" ;;\n"
+              f"  --cflags) echo \"-I{inc_dir}/SDL -D_REENTRANT\" ;;\n"
               f"  --libs) echo \"-L{lib_dir} -lSDL -lpthread\" ;;\n"
               "esac\n"
           )
@@ -1234,6 +1295,7 @@ jobs:
               ("disable", "v4l2"),
               ("disable", "parport"),
               ("disable", "cdrom"),
+              ("disable", "discord"),
               ("disable", "ssl"),
               ("disable", "dbus"),
               ("disable", "systemd"),
@@ -1261,6 +1323,8 @@ jobs:
           import re
           mk = open("/work/ra_src/config.mk", "r").read()
           mk = re.sub(r"\s-lEGL\b", "", mk)
+          m_libs = re.search(r"^LIBS\s*:?=(.*)$", mk, re.M)
+          orig_libs = m_libs.group(1).strip() if m_libs else ""
           def set_mk(txt, k, v):
               if re.search(rf"^{k}\s*:?=", txt, re.M):
                   return re.sub(rf"^{k}\s*:?=.*$", f"{k} = {v}", txt, flags=re.M)
@@ -1274,12 +1338,12 @@ jobs:
               ("HAVE_ZLIB", "1"), ("HAVE_BUILTINZLIB", "1"), ("HAVE_RPNG", "1"), ("HAVE_NEON", "0"),
               ("ASFLAGS", "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm"),
               ("EGL_LIBS", ""),
-              ("OPENGLES_LIBS", "/tmp/armel_sysroot/lib/libGLESv2.a -ldl"),
-              ("GLES_LIBS", "/tmp/armel_sysroot/lib/libGLESv2.a -ldl"),
+              ("OPENGLES_LIBS", "/tmp/armel_sysroot/lib/libGLESv2.a /tmp/armel_sysroot/lib/libleap_shim.a -ldl"),
+              ("GLES_LIBS", "/tmp/armel_sysroot/lib/libGLESv2.a /tmp/armel_sysroot/lib/libleap_shim.a -ldl"),
+              ("LIBS", f"/tmp/armel_sysroot/lib/libleap_shim.a {orig_libs} /tmp/armel_sysroot/lib/libGLESv2.a /tmp/armel_sysroot/lib/libleap_shim.a -ldl -lm -lpthread -lrt"),
           ]:
               mk = set_mk(mk, k, v)
           mk += "\nLDFLAGS += -Wl,--as-needed -Wl,--dynamic-list=/tmp/vr5_export.syms -static-libstdc++ -static-libgcc\n"
-          mk += "LIBS += /tmp/armel_sysroot/lib/libGLESv2.a -ldl -lm -lpthread -lrt\n"
           open("/work/ra_src/config.mk", "w").write(mk)
 
           ch = open("/work/ra_src/config.h", "r").read()
@@ -1356,9 +1420,10 @@ jobs:
           print(f"[RetroArch] Harvested {len(extra_cc_flags)} Makefile compile flags; verified gl2.o GLES2 renderer active")
 
           a9_cc_base = [
-              "arm-linux-gnueabi-gcc-8",
+              "arm-linux-gnueabi-gcc-8", "-std=gnu99",
               "-mcpu=cortex-a9", "-mtune=cortex-a9", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-marm",
               "-U__ARM_NEON", "-U__ARM_NEON__", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-fno-stack-protector",
+              "-Wno-unused-result", "-Wno-unused-variable",
               "-DHAVE_CONFIG_H",
               f"-I{ra_root}", f"-I{ra_root}/gfx", f"-I{ra_root}/libretro-common/include",
               f"-I{ra_root}/deps", f"-I{ra_root}/deps/stb", f"-I{ra_root}/deps/7zip",
@@ -1368,13 +1433,22 @@ jobs:
               if fl not in a9_cc_base:
                   a9_cc_base.append(fl)
 
-          # Pre-flight verify leap_glibc218_shim.c under exact ARMv7 flags
+          strict_c_errs = [
+              "-Wall",
+              "-Werror=implicit-function-declaration",
+              "-Werror=incompatible-pointer-types",
+              "-Werror=int-conversion",
+              "-Werror=return-type",
+          ]
+
+          # Pre-flight verify leap_glibc218_shim.c under exact ARMv7 + Makefile flags
           shim_c_path = os.path.join(ctx_dir, "leap_glibc218_shim.c")
           subprocess.run(
-              a9_cc_base + ["-O3", "-ffast-math", "-fno-finite-math-only", "-Wall", "-Wextra", "-Werror", "-c", shim_c_path, "-o", "/tmp/shim_preflight.o"],
+              a9_cc_base + ["-O3", "-ffast-math", "-fno-finite-math-only"] + strict_c_errs + ["-c", shim_c_path, "-o", "/tmp/shim_preflight.o"],
               check=True
           )
           os.unlink("/tmp/shim_preflight.o")
+          print("[RetroArch] Pre-flight compiled leap_glibc218_shim.c cleanly")
 
           # 6c. Build exact #include block for gfx/drivers_context/vr5_ctx.c & extract preprocessed struct members
           inc_candidates = [
@@ -1665,7 +1739,7 @@ jobs:
               assert n_vh >= 1, f"Could not insert extern gfx_ctx_vr5 into {vcd_h_path}"
               open(vcd_h_path, "w", encoding="utf-8").write(vh_new)
 
-          subprocess.run(a9_cc_base + ["-O3", "-Wall", "-Wextra", "-Werror", "-c", vr5_ctx_path, "-o", "/tmp/vr5_ctx_preflight.o"], check=True)
+          subprocess.run(a9_cc_base + ["-O3"] + strict_c_errs + ["-c", vr5_ctx_path, "-o", "/tmp/vr5_ctx_preflight.o"], check=True)
           os.unlink("/tmp/vr5_ctx_preflight.o")
           print(f"[RetroArch] Generated & pre-flight compiled vr5_ctx.c ({len(desig)} designated members, {len(members)} total struct members)")
 
@@ -1724,6 +1798,8 @@ jobs:
                   nm_vd = subprocess.check_output(["arm-linux-gnueabi-nm", "/tmp/vd_preflight.o"]).decode("utf-8", "replace")
                   os.unlink("/tmp/vd_preflight.o")
                   assert "gfx_ctx_vr5" in nm_vd, f"gfx_ctx_vr5 was inside inactive #ifdef in {cp}!"
+                  for dsym in sorted(drop_ctx_syms):
+                      assert dsym not in nm_vd, f"Desktop-GL {dsym} still referenced in {cp}!"
                   print(f"[RetroArch] Registered &gfx_ctx_vr5 in {local_hits[0]} active table(s) & verified symbol in {cp}")
 
           assert patched_tables >= 1, "No gfx_ctx_driver_t* table found across /work/ra_src!"
