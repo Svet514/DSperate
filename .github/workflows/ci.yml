@@ -690,7 +690,7 @@ jobs:
           )
 
           gl2_txt = open("/usr/include/GLES2/gl2.h", "r", encoding="utf-8").read()
-          proto_re = re.compile(r"GL_APICALL\s+([^;()]+?)\s+GL_APIENTRY\s+(gl[A-Za-z0-9_]+)\s*\(([^)]*)\)\s*;", re.S)
+          proto_re = re.compile(r"GL_APICALL\s+([^;()]+?)\s*GL_APIENTRY\s+(gl[A-Za-z0-9_]+)\s*\(([^)]*)\)\s*;", re.S)
           protos = []
           for m in proto_re.finditer(gl2_txt):
               ret = " ".join(m.group(1).strip().split())
@@ -705,7 +705,9 @@ jobs:
                       ma = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[\s*\])?$", p)
                       args.append((p, ma.group(1) if ma else f"a{idx}"))
               protos.append((ret, name, args_raw, args))
-          assert len(protos) >= 140, f"Expected >=140 GLES2 functions, got {len(protos)}"
+          proto_names = {p[1] for p in protos}
+          assert "glGetString" in proto_names and "glBindFramebuffer" in proto_names, f"Missing glGetString/glBindFramebuffer in {len(protos)} parsed protos!"
+          assert len(protos) >= 142, f"Expected >=142 GLES2 functions (including glGetString), got {len(protos)}"
 
           bridge_hdr = r'''#ifndef _GNU_SOURCE
           #define _GNU_SOURCE 1
@@ -1254,6 +1256,9 @@ jobs:
               "-c", "/tmp/vr5_gles2_bridge.c", "-o", "/tmp/vr5_gles2_bridge.o"
           ], check=True)
           subprocess.run(["arm-linux-gnueabi-ar", "rcs", os.path.join(lib_dir, "libGLESv2.a"), "/tmp/vr5_gles2_bridge.o"], check=True)
+          nm_gles = subprocess.check_output(["arm-linux-gnueabi-nm", "--defined-only", os.path.join(lib_dir, "libGLESv2.a")]).decode("utf-8", "replace")
+          for req_sym in ("glGetString", "glBindFramebuffer", "leap_vr5_host_get_egl", "vr5_bridge_ensure_init"):
+              assert re.search(rf"\bT\s+{req_sym}\b", nm_gles), f"Missing {req_sym} in libGLESv2.a!"
 
           egl_syms = [
               "eglGetDisplay", "eglInitialize", "eglTerminate", "eglGetConfigs", "eglChooseConfig",
@@ -1918,7 +1923,8 @@ jobs:
                   assert dsym not in nm_vd, f"Desktop-GL {dsym} still referenced in {verify_c}!"
               print(f"[RetroArch] Registered &gfx_ctx_vr5 in {cp} & verified active ELF symbol in {verify_c}")
 
-          # 6e. Register leap_glibc218_shim.o + vr5_ctx.o in Makefile.common & strip desktop-GL sdl_gl_ctx.o and any *neon*.o
+          # 6e. Register leap_glibc218_shim.o + vr5_ctx.o in Makefile.common, strip sdl_gl_ctx.o/*neon*.o,
+          #     and prepend libleap_shim.a before -lm in Makefile $(LIBS) so GLIBC <= 2.18 .symver precedes all system libs
           for mk_name in ("Makefile.common", "Makefile"):
               mk_path = os.path.join(ra_root, mk_name)
               if os.path.exists(mk_path):
@@ -1930,8 +1936,10 @@ jobs:
                           mk_txt += "\nOBJ += gfx/drivers_context/leap_glibc218_shim.o\n"
                       if "gfx/drivers_context/vr5_ctx.o" not in mk_txt:
                           mk_txt += "OBJ += gfx/drivers_context/vr5_ctx.o\n"
+                  if mk_name == "Makefile":
+                      mk_txt += "\nLIBS := /tmp/armel_sysroot/lib/libleap_shim.a $(LIBS) /tmp/armel_sysroot/lib/libGLESv2.a /tmp/armel_sysroot/lib/libleap_shim.a\n"
                   open(mk_path, "w", encoding="utf-8").write(mk_txt)
-          print("[RetroArch] Updated Makefile.common (added leap_glibc218_shim.o + vr5_ctx.o, isolated sdl_gl_ctx.o & *neon*.o)")
+          print("[RetroArch] Updated Makefile.common & Makefile (prepended libleap_shim.a before -lm, isolated sdl_gl_ctx.o & *neon*.o)")
 
           # 6f. Add native libts.so.0 touchscreen RETRO_DEVICE_POINTER support to linuxraw_input.c
           lr_in_path = os.path.join(ra_root, "input/drivers/linuxraw_input.c")
@@ -2000,9 +2008,13 @@ jobs:
           }
           '''
                   lri = lri_orig
-                  m_poll = re.search(r"(static\s+void\s+linuxraw_input_poll\s*\([^)]*\)\s*\{)", lri, re.S)
-                  if m_poll:
-                      lri = lri[:m_poll.start()] + ts_helper + "\n" + lri[m_poll.start():m_poll.end()] + "\n   leap_ra_poll_tslib();" + lri[m_poll.end():]
+                  m_poll0 = re.search(r"(static\s+void\s+linuxraw_input_poll\s*\([^)]*\)\s*\{)", lri, re.S)
+                  m_st0   = re.search(r"(static\s+int16_t\s+linuxraw_input_state\s*\(([^)]*)\)\s*\{)", lri, re.S)
+                  if m_poll0:
+                      ins_top = min(m_poll0.start(), m_st0.start()) if m_st0 else m_poll0.start()
+                      lri = lri[:ins_top] + ts_helper + "\n" + lri[ins_top:]
+                      m_poll = re.search(r"(static\s+void\s+linuxraw_input_poll\s*\([^)]*\)\s*\{)", lri, re.S)
+                      lri = lri[:m_poll.end()] + "\n   leap_ra_poll_tslib();" + lri[m_poll.end():]
                       m_st_fn = re.search(r"(static\s+int16_t\s+linuxraw_input_state\s*\(([^)]*)\)\s*\{)", lri, re.S)
                       if m_st_fn:
                           st_args = [a.strip() for a in m_st_fn.group(2).split(",") if a.strip()]
@@ -2059,7 +2071,7 @@ jobs:
                   continue
               if neon_re.search(mnem) and len(neon_hits) < 20:
                   neon_hits.append(f"[{cur_fn}] {mnem} {oper}")
-              if mnem.startswith("v") and d16_re.search(oper) and "unwind" not in cur_fn.lower() and len(d16_real) < 20:
+              if mnem.startswith("v") and d16_re.search(oper) and not any(k in cur_fn.lower() for k in ("unwind", "restore_non_core_regs")) and len(d16_real) < 20:
                   d16_real.append(f"[{cur_fn}] {mnem} {oper}")
           p.wait()
           if neon_hits:
