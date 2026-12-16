@@ -1,4 +1,4 @@
-name: Unified Step 50 (Pure VR5-RetroArch Native Hardware 3D + VMEM TexCache + 5.5MB JIT Arena) - Build DSperate LeapsterGS Core
+name: Unified Step 51 (All-Format Direct-VRAM VR5 TexCache + Multi-Tex GLSL Sampler + 32x UV) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -52,7 +52,7 @@ jobs:
           firmware2_path = "firmware.bin"
           firmware2_opt = "true"
           INFO_EOF
-      - name: Patch DSperate Core (Unified Step 50 Pure VR5-RetroArch Native Hardware 3D + VMEM TexCache + 5.5MB JIT Arena)
+      - name: Patch DSperate Core (Unified Step 51 All-Format Direct-VRAM VR5 TexCache + Multi-Tex GLSL + 5.5MB JIT Arena)
         run: |
           python3 - << 'PYEOF'
           import os, re
@@ -224,6 +224,7 @@ jobs:
               "    mutable u32 vr5_tex_id = 0;\n"
               "    mutable u32 vr5_decode_gen = 1;\n"
               "    mutable u32 vr5_upload_gen = 0;\n"
+              "    mutable u64 vr5_validated_frame = ~u64{0};\n"
               "    mutable u64 vr5_direct_hash = 0;\n"
               "    mutable bool vr5_has_cutout = false;\n"
               "    mutable bool vr5_has_semi = false;\n  "
@@ -322,6 +323,53 @@ jobs:
             if (entries_.empty()) bytes_ = 0u;
           }"""
           tcc_txt = tcc_txt[:m_tcbf.start()] + new_tcbf + tcc_txt[tcbf_close + 1:]
+          def wrap_outer_entry_returns(fn_body):
+              skip_spans = []
+              for m_lam in re.finditer(r"(?<![A-Za-z0-9_)\]])\[[^\[\];{}]*\]\s*(?:\([^;{}]*\)\s*)?(?:mutable\s*)?(?:noexcept\s*)?(?:->\s*[^{;]+?)?\{", fn_body):
+                  _, l_close = span_block(fn_body, m_lam.end())
+                  skip_spans.append((m_lam.start(), l_close + 1))
+              out, last_i, cnt = [], 0, 0
+              for m_ret in re.finditer(r"\breturn\s+([^;]+);", fn_body):
+                  if any(lo <= m_ret.start() < hi for lo, hi in skip_spans):
+                      continue
+                  out.append(fn_body[last_i:m_ret.start()])
+                  out.append(f"return lru_ret(k, {m_ret.group(1).strip()});")
+                  last_i = m_ret.end()
+                  cnt += 1
+              out.append(fn_body[last_i:])
+              return "".join(out), cnt
+          m_tckey = re.search(r"const\s+u64\s+k\s*=\s*key\(fmt,\s*base,\s*width,\s*height,\s*texpal,\s*alpha0\);", tcc_txt)
+          assert m_tckey, "key(...) anchor not found in upstream texcache.cpp"
+          _bp, _bd = m_tckey.start() - 1, 1
+          while _bp >= 0 and _bd > 0:
+              if tcc_txt[_bp] == '}': _bd += 1
+              elif tcc_txt[_bp] == '{': _bd -= 1
+              _bp -= 1
+          assert _bd == 0, "Enclosing brace for key(...) not found"
+          tcl_open = _bp + 2
+          tcl_raw_body, tcl_close = span_block(tcc_txt, tcl_open)
+          tcl_body, n_tcret = wrap_outer_entry_returns(tcl_raw_body)
+          tcl_body, n_tcf1 = re.subn(
+              r"(const\s+u64\s+k\s*=\s*key\(fmt,\s*base,\s*width,\s*height,\s*texpal,\s*alpha0\);)",
+              r"\1\n  if (__builtin_expect(k == last_key_ && last_entry_ != nullptr && last_entry_->validated == frame_, 1)) { last_entry_->used = frame_; lru_touch(k, last_entry_); return *last_entry_; }",
+              tcl_body, count=1
+          )
+          tcc_txt = tcc_txt[:tcl_open] + tcl_body + tcc_txt[tcl_close:]
+          tcc_txt, n_tcdec_cnt = re.subn(r"\+\+decodes_;", "++decodes_; ++g_leap_diag_tex_decodes;", tcc_txt)
+          m_tcag = re.search(
+              r"e\.alpha_grid\s*=\s*alpha_grid_of\([^;]+;\s*e\.transparent\s*=\s*e\.alpha_grid\s*!=\s*0\s*;\s*if\s*\(\s*e\.fmt\s*==\s*1\s*\|\|\s*e\.fmt\s*==\s*6\s*\)\s*\{",
+              tcc_txt
+          )
+          assert m_tcag
+          _, _tcag_if_end = span_block(tcc_txt, m_tcag.end())
+          m_tcag_else = re.match(r"\s*else\s*\{", tcc_txt[_tcag_if_end + 1:])
+          assert m_tcag_else
+          _, _tcag_else_end = span_block(tcc_txt, _tcag_if_end + 1 + m_tcag_else.end())
+          tcc_txt = (
+              tcc_txt[:m_tcag.start()]
+              + "e.alpha_grid = 0; e.transparent = (e.fmt == 1 || e.fmt == 6 || e.fmt == 5 || e.fmt == 7 || (e.fmt >= 2 && e.fmt <= 4 && e.alpha0 == 0)); e.grid31 = ~u64{0}; e.grid_part = 0; ++e.vr5_decode_gen;"
+              + tcc_txt[_tcag_else_end + 1:]
+          )
           tcc_clear_and_vr5 = (
               "static inline uint64_t leap_vr5_hash_vram(uint64_t h, const void* ptr, size_t nbytes) noexcept {\n"
               "  if (!ptr || nbytes == 0u) return h;\n"
@@ -348,7 +396,7 @@ jobs:
               "    Entry& ent = entries_[k];\n"
               "    lru_touch(k, &ent);\n"
               "    ent.used = frame_;\n"
-              "    if (ent.vr5_tex_id != 0u && ent.validated == frame_) {\n"
+              "    if (ent.vr5_tex_id != 0u && ent.vr5_validated_frame == frame_) {\n"
               "      out_cutout = ent.vr5_has_cutout; out_semi = ent.vr5_has_semi;\n"
               "      return ent.vr5_tex_id;\n"
               "    }\n"
@@ -366,7 +414,7 @@ jobs:
               "    h64 = leap_vr5_hash_vram(h64, direct_tex, tex_bytes);\n"
               "    h64 = leap_vr5_hash_vram(h64, direct_pal, pal_bytes);\n"
               "    if (h64 == 0u) h64 = 1u;\n"
-              "    ent.validated = frame_;\n"
+              "    ent.vr5_validated_frame = frame_;\n"
               "    if (ent.vr5_tex_id != 0u && ent.vr5_direct_hash == h64) {\n"
               "      out_cutout = ent.vr5_has_cutout; out_semi = ent.vr5_has_semi;\n"
               "      return ent.vr5_tex_id;\n"
@@ -443,12 +491,19 @@ jobs:
               "  }\n"
               "  const u32 saved_dec = decodes_;\n"
               "  decodes_ = 0u;\n"
-              "  const Entry& ent = lookup(vm, fmt, base, width, height, texpal, alpha0);\n"
+              "  const u32* tx = lookup(vm, fmt, base, width, height, texpal, alpha0);\n"
               "  decodes_ = saved_dec;\n"
-              "  if (ent.texels.size() < npx) return 0u;\n"
+              "  if (!tx) return 0u;\n"
+              "  Entry* ent_p = (last_entry_ != nullptr && !last_entry_->texels.empty() && last_entry_->texels.data() == tx) ? last_entry_ : nullptr;\n"
+              "  if (!ent_p) {\n"
+              "    const u64 k2 = key(fmt, base, width, height, texpal, alpha0);\n"
+              "    auto it = entries_.find(k2);\n"
+              "    if (it != entries_.end()) ent_p = &it->second;\n"
+              "  }\n"
+              "  if (!ent_p || ent_p->texels.size() < npx) return 0u;\n"
+              "  Entry& ent = *ent_p;\n"
               "  if (ent.vr5_tex_id == 0u || ent.vr5_upload_gen != ent.vr5_decode_gen) {\n"
               "    bool has_cut = false, has_sem = false;\n"
-              "    const u32* tx = ent.texels.data();\n"
               "    for (size_t i = 0u; i < npx; ++i) {\n"
               "      const u32 ta = (tx[i] >> 16) & 0x1Fu;\n"
               "      if (ta == 0u) has_cut = true;\n"
@@ -470,56 +525,9 @@ jobs:
               lambda _: tcc_clear_and_vr5,
               tcc_txt, count=1
           )
-          def wrap_outer_entry_returns(fn_body):
-              skip_spans = []
-              for m_lam in re.finditer(r"(?<![A-Za-z0-9_)\]])\[[^\[\];{}]*\]\s*(?:\([^;{}]*\)\s*)?(?:mutable\s*)?(?:noexcept\s*)?(?:->\s*[^{;]+?)?\{", fn_body):
-                  _, l_close = span_block(fn_body, m_lam.end())
-                  skip_spans.append((m_lam.start(), l_close + 1))
-              out, last_i, cnt = [], 0, 0
-              for m_ret in re.finditer(r"\breturn\s+([^;]+);", fn_body):
-                  if any(lo <= m_ret.start() < hi for lo, hi in skip_spans):
-                      continue
-                  out.append(fn_body[last_i:m_ret.start()])
-                  out.append(f"return lru_ret(k, {m_ret.group(1).strip()});")
-                  last_i = m_ret.end()
-                  cnt += 1
-              out.append(fn_body[last_i:])
-              return "".join(out), cnt
-          m_tckey = re.search(r"const\s+u64\s+k\s*=\s*key\(fmt,\s*base,\s*width,\s*height,\s*texpal,\s*alpha0\);", tcc_txt)
-          assert m_tckey, "key(...) anchor not found in texcache.cpp"
-          _bp, _bd = m_tckey.start() - 1, 1
-          while _bp >= 0 and _bd > 0:
-              if tcc_txt[_bp] == '}': _bd += 1
-              elif tcc_txt[_bp] == '{': _bd -= 1
-              _bp -= 1
-          assert _bd == 0, "Enclosing brace for key(...) not found"
-          tcl_open = _bp + 2
-          tcl_raw_body, tcl_close = span_block(tcc_txt, tcl_open)
-          tcl_body, n_tcret = wrap_outer_entry_returns(tcl_raw_body)
-          tcl_body, n_tcf1 = re.subn(
-              r"(const\s+u64\s+k\s*=\s*key\(fmt,\s*base,\s*width,\s*height,\s*texpal,\s*alpha0\);)",
-              r"\1\n  if (__builtin_expect(k == last_key_ && last_entry_ != nullptr && last_entry_->validated == frame_, 1)) { last_entry_->used = frame_; lru_touch(k, last_entry_); return *last_entry_; }",
-              tcl_body, count=1
-          )
-          tcc_txt = tcc_txt[:tcl_open] + tcl_body + tcc_txt[tcl_close:]
-          tcc_txt, n_tcdec_cnt = re.subn(r"\+\+decodes_;", "++decodes_; ++g_leap_diag_tex_decodes;", tcc_txt)
-          m_tcag = re.search(
-              r"e\.alpha_grid\s*=\s*alpha_grid_of\([^;]+;\s*e\.transparent\s*=\s*e\.alpha_grid\s*!=\s*0\s*;\s*if\s*\(\s*e\.fmt\s*==\s*1\s*\|\|\s*e\.fmt\s*==\s*6\s*\)\s*\{",
-              tcc_txt
-          )
-          assert m_tcag
-          _, _tcag_if_end = span_block(tcc_txt, m_tcag.end())
-          m_tcag_else = re.match(r"\s*else\s*\{", tcc_txt[_tcag_if_end + 1:])
-          assert m_tcag_else
-          _, _tcag_else_end = span_block(tcc_txt, _tcag_if_end + 1 + m_tcag_else.end())
-          tcc_txt = (
-              tcc_txt[:m_tcag.start()]
-              + "e.alpha_grid = 0; e.transparent = (e.fmt == 1 || e.fmt == 6 || e.fmt == 5 || e.fmt == 7 || (e.fmt >= 2 && e.fmt <= 4 && e.alpha0 == 0)); e.grid31 = ~u64{0}; e.grid_part = 0; ++e.vr5_decode_gen;"
-              + tcc_txt[_tcag_else_end + 1:]
-          )
           assert n_tck == 1 and n_tcc == 1 and n_tcret >= 1 and n_tcf1 == 1 and n_tcdec_cnt == 2, f"tck={n_tck} tcc={n_tcc} tcret={n_tcret} tcf1={n_tcf1} tcdec={n_tcdec_cnt}"
           open(tcc_path, "w", encoding="utf-8").write(tcc_txt)
-          log_patch(f"[V50-TexCache] O(1) intrusive doubly-linked LRU + private-safe leap_vr5_ensure_last_tex ({n_tcret} returns hooked)")
+          log_patch(f"[V51-TexCache] O(1) intrusive doubly-linked LRU + all-format direct-VRAM/compressed leap_vr5_acquire_tex ({n_tcret} returns hooked)")
           # Cap unused DSi 16MB Main RAM down to 4MB NDS footprint and release zeroed 64KB+ pages via MADV_DONTNEED
           bus_h_path = "dsperate_src/src/core/mem/bus.h"
           bus_h_new, n_bh = re.subn(r"MAIN_RAM_SIZE_DSI\s*=\s*16\s*\*\s*1024\s*\*\s*1024", "MAIN_RAM_SIZE_DSI = 4 * 1024 * 1024", open(bus_h_path, "r", encoding="utf-8").read(), count=1)
@@ -6445,7 +6453,7 @@ jobs:
           RETRO_API void retro_get_system_info(retro_system_info* info) {
             std::memset(info, 0, sizeof *info);
             info->library_name = "DSperate";
-            info->library_version = "v4.2.0-leapstergs-unified-v50-vr5-native-3d";
+            info->library_version = "v4.2.0-leapstergs-unified-v51-vr5-native-3d";
             info->valid_extensions = "nds|zip";
             info->need_fullpath = true;
             info->block_extract = true;
@@ -7355,7 +7363,7 @@ jobs:
             ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
           } >> /work/dsperate_step51_audit.txt
           DOCKER_EOF
-      - name: Upload LeapsterGS DSperate Unified Step 50 (VR5 Step-B Hardware 3D) Core + Info + Audit Report
+      - name: Upload LeapsterGS DSperate Unified Step 51 (VR5 Step-B Hardware 3D) Core + Info + Audit Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
