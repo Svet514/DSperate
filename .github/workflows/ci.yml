@@ -2929,19 +2929,170 @@ jobs:
           open(g3d_path, "w", encoding="utf-8").write(g3d_txt)
           log_patch("[V45-Gpu3D] Full-frame Dual-3D fast-drain + Single-3D A3D cull + fog/AA strip")
           # 7b/7c. Lean Renderer3D Hook: VR5 Offscreen 256x192 Hardware 3D Rasterizer + Clean Upstream SW-3D Fallback
-          #        - Fixes Theme Park white/blocky figures by decoding srep/trep/sflip/tflip/width/height directly from
-          #          hardware `p.texparam` (upstream `texture_fields()` leaves Shade::srep/trep/sflip/tflip at 0!)
-          #        - Folds single-tile mirrored/repeated sprite UVs to [0..1] CLAMP_TO_EDGE + uses IEEE-754 GL_FLOAT UVs
-          g3dh_verify = open("dsperate_src/src/core/gpu/gpu3d.h", "r", encoding="utf-8").read()
-          for req_tok in ("struct Polygon", "vtx", "nverts", "texparam", "texpal", "struct Vertex", "fcol", "vertex("):
-              assert req_tok in g3dh_verify, f"Expected upstream token '{req_tok}' missing in gpu3d.h!"
+          def strip_cpp_comments(s):
+              s = re.sub(r"//[^\n]*", "", s)
+              s = re.sub(r"/\*.*?\*/", "", s, flags=re.S)
+              return s
+          def parse_flat_struct_fields(body):
+              fields = []
+              out, d = [], 0
+              for ch in body:
+                  if ch == '{':
+                      d += 1
+                      if d == 1: out.append(";")
+                  elif ch == '}':
+                      d -= 1
+                  elif d == 0:
+                      out.append(ch)
+              for stmt in "".join(out).split(";"):
+                  s = " ".join(stmt.strip().split())
+                  s = re.sub(r"^(?:(?:public|private|protected)\s*:\s*)+", "", s).strip()
+                  if not s or "(" in s or s.startswith(("using ", "typedef ", "static ", "constexpr ", "enum ", "friend ")):
+                      continue
+                  parts, cur, dp = [], [], 0
+                  for ch in s + ",":
+                      if ch in "<[": dp += 1; cur.append(ch)
+                      elif ch in ">]": dp -= 1; cur.append(ch)
+                      elif ch == "," and dp == 0:
+                          parts.append("".join(cur).strip()); cur = []
+                      else:
+                          cur.append(ch)
+                  if not parts or not parts[0]:
+                      continue
+                  first = parts[0].split("=", 1)[0].strip()
+                  m0 = re.match(r"^((?:const\s+)?[A-Za-z_][\w:<>\s]*?[\s*&]+?)([*&]*\s*[A-Za-z_]\w*(?:\s*\[[^\]]+\])?)$", first)
+                  if not m0:
+                      continue
+                  btype = m0.group(1).strip()
+                  decls = [m0.group(2).strip()] + [p.split("=", 1)[0].strip() for p in parts[1:] if p.strip()]
+                  for dc in decls:
+                      mf = re.match(r"^([*&]*)\s*([A-Za-z_]\w*)\s*(?:\[([^\]]+)\])?$", dc)
+                      if mf:
+                          fields.append((btype + mf.group(1), mf.group(2), mf.group(3)))
+              return fields
           r3d_path = "dsperate_src/src/core/gpu/render3d.cpp"
           r3d_raw = open(r3d_path, "r", encoding="utf-8").read()
-          m_r3d_sig = re.search(r"\bvoid\s+Renderer3D::render\s*\(\s*const\s+Gpu3D\s*&\s*(\w+)\s*\)\s*\{", r3d_raw)
-          assert m_r3d_sig, "Renderer3D::render(const Gpu3D&) not found in render3d.cpp"
-          gpu_arg = m_r3d_sig.group(1)
+          g3dh_clean = strip_cpp_comments(open("dsperate_src/src/core/gpu/gpu3d.h", "r", encoding="utf-8").read())
+          r3dh_clean = (
+              strip_cpp_comments(open("dsperate_src/src/core/gpu/render3d.h", "r", encoding="utf-8").read())
+              if os.path.exists("dsperate_src/src/core/gpu/render3d.h") else ""
+          )
+          r3dc_clean = strip_cpp_comments(r3d_raw)
+          poly_body = ""
+          for src_h in (g3dh_clean, r3dh_clean):
+              for mp in re.finditer(r"\bstruct\s+Polygon\b[^{;]*\{", src_h):
+                  b, _ = span_block(src_h, mp.end())
+                  if "texparam" in b and "degenerate" in b:
+                      poly_body = b; break
+              if poly_body: break
+          assert poly_body, "struct Polygon not found in gpu3d.h/render3d.h"
+          vtx_body = ""
+          for src_h in (g3dh_clean, r3dh_clean):
+              for mv in re.finditer(r"\bstruct\s+\w*Vert\w*\b[^{;]*\{", src_h):
+                  b, _ = span_block(src_h, mv.end())
+                  if "fcol" in b and "tex" in b:
+                      vtx_body = b; break
+              if vtx_body: break
+          assert vtx_body, "struct Vertex not found in gpu3d.h/render3d.h"
+          p_fields = parse_flat_struct_fields(poly_body)
+          v_fields = parse_flat_struct_fields(vtx_body)
+          p_map = {f[1]: f for f in p_fields}
+          v_map = {f[1]: f for f in v_fields}
+          poly_verts_f = None
+          for ftype, fname, fdim in p_fields:
+              if (fdim is not None or "std::array" in ftype) and any(k in fname.lower() or "vert" in ftype.lower() for k in ("vert", "vtx", "v")):
+                  poly_verts_f = fname; break
+          if not poly_verts_f:
+              for m_pv in re.finditer(r"\bp\.([A-Za-z_]\w*)\s*\[", r3dc_clean):
+                  if m_pv.group(1) in p_map:
+                      poly_verts_f = m_pv.group(1); break
+          assert poly_verts_f, f"Polygon verts field not found in {p_fields}"
+          def resolve_vertex_lookup_expr():
+              m_rf = re.search(r"\bvoid\s+Renderer3D::render\s*\(\s*const\s+Gpu3D\s*&\s*(\w+)\s*\)\s*\{", r3dc_clean)
+              assert m_rf, "Renderer3D::render not found in render3d.cpp"
+              gpu_arg = m_rf.group(1)
+              for _m_g3d in re.finditer(r"\b(?:class|struct)\s+Gpu3D\b[^{;]*\{", g3dh_clean):
+                  _b_g3d, _ = span_block(g3dh_clean, _m_g3d.end())
+                  for _m_mth in re.finditer(r"\bconst\s+(?:\w+::)*Vertex\s*&\s*(\w+)\s*\(\s*(?:ds::)?(?:u16|u32|size_t|unsigned|int)\b[^)]*\)\s*const\b", _b_g3d):
+                      return f"leap_vr5_vref({gpu_arg}.{_m_mth.group(1)}(p.{poly_verts_f}[_vi]))", None
+                  for _m_mth in re.finditer(r"\bconst\s+(?:\w+::)*Vertex\s*\*\s*(\w+)\s*\(\s*\)\s*const\b", _b_g3d):
+                      return f"leap_vr5_vref({gpu_arg}.{_m_mth.group(1)}()[p.{poly_verts_f}[_vi]])", None
+              rf_body, _ = span_block(r3dc_clean, m_rf.end())
+              m_live = re.search(r"\bu32\s+live\s*=\s*0\s*;", rf_body)
+              pre_live = rf_body[:m_live.start()] if m_live else rf_body
+              r3d_members = {}
+              for m_cls in re.finditer(r"\b(?:class|struct)\s+Renderer3D\b[^{;]*\{", r3dh_clean):
+                  b_r3d, _ = span_block(r3dh_clean, m_cls.end())
+                  for ft, fn, fd in parse_flat_struct_fields(b_r3d):
+                      r3d_members[fn] = (ft, fd)
+              if "rs_" in r3d_members or re.search(r"\brs_->", r3dc_clean):
+                  rs_type_raw = r3d_members.get("rs_", ("", None))[0]
+                  rs_tname = re.sub(r"\bconst\b|[*&\s]|(?:\w+::)", "", rs_type_raw)
+                  for src_h in (g3dh_clean, r3dh_clean):
+                      for ms in re.finditer(r"\b(?:struct|class)\s+(\w+)\b[^{;]*\{", src_h):
+                          sb, _ = span_block(src_h, ms.end())
+                          if (rs_tname and ms.group(1) == rs_tname) or ("dispcnt" in sb and ("toon" in sb or "vert" in sb.lower() or "vtx" in sb.lower())):
+                              for ft, fn, _ in parse_flat_struct_fields(sb):
+                                  if re.search(r"\bVertex\b", ft):
+                                      need_adv = None if re.search(r"\brs_\s*=", pre_live) else "rs_"
+                                      return f"leap_vr5_vref(rs_->{fn}[p.{poly_verts_f}[_vi]])", need_adv
+              raise AssertionError(f"Could not resolve Vertex lookup for p.{poly_verts_f}")
+          vtx_ftype = p_map[poly_verts_f][0]
+          vtx_is_idx = (not ("*" in vtx_ftype or "Vert" in vtx_ftype or "vert" in vtx_ftype))
+          vtx_advance_member = None
+          if not vtx_is_idx:
+              vtx_elem_expr = f"leap_vr5_vref(p.{poly_verts_f}[_vi])"
+          else:
+              vtx_elem_expr, vtx_advance_member = resolve_vertex_lookup_expr()
+          poly_nverts_f = next((c for c in ("nverts", "count", "num_verts", "nvert", "size", "nv") if c in p_map and p_map[c][2] is None), None)
+          assert poly_nverts_f, f"Polygon nverts missing in {p_fields}"
+          poly_attr_f = next((c for c in ("attr", "polyattr", "poly_attr", "attributes") if c in p_map), None)
+          assert poly_attr_f, f"Polygon attr missing in {p_fields}"
+          vlcur_refs = set(re.findall(r"\b(?:vlcur|vrcur|v0|v1|va|vb)->([A-Za-z_]\w*)", r3dc_clean))
+          def pick_vtx_expr(scalars, arrs):
+              for c in scalars:
+                  if c in v_map and v_map[c][2] is None and c in vlcur_refs: return f"_vr.{c}"
+              for an, idx in arrs:
+                  if an in v_map and v_map[an][2] is not None and an in vlcur_refs: return f"_vr.{an}[{idx}]"
+              for c in scalars:
+                  if c in v_map and v_map[c][2] is None: return f"_vr.{c}"
+              for an, idx in arrs:
+                  if an in v_map and v_map[an][2] is not None: return f"_vr.{an}[{idx}]"
+              return None
+          vx_e = pick_vtx_expr(("sx", "screen_x", "x"), [("s", 0), ("screen", 0), ("pos", 0), ("p", 0)])
+          vy_e = pick_vtx_expr(("sy", "screen_y", "y"), [("s", 1), ("screen", 1), ("pos", 1), ("p", 1)])
+          assert vx_e and vy_e, f"Vertex X/Y fields missing in {v_fields}"
+          poly_z_arr = next((c for c in ("z", "final_z", "finalZ", "vz", "sz", "depth", "z_val") if c in p_map and (p_map[c][2] is not None or "std::array" in p_map[c][0])), None)
+          poly_w_arr = next((c for c in ("w", "final_w", "finalW", "vw", "sw", "w_val") if c in p_map and (p_map[c][2] is not None or "std::array" in p_map[c][0])), None)
+          vtx_scalar_z = next((c for c in ("sz", "screen_z", "final_z", "vz", "depth", "z") if c in v_map and v_map[c][2] is None), None)
+          vw_e = f"p.{poly_w_arr}[_vi]" if poly_w_arr else pick_vtx_expr(("sw", "final_w", "vw", "w"), [("s", 3), ("pos", 3), ("p", 3)])
+          assert vw_e, f"W field missing in {p_fields} / {v_fields}"
+          if poly_z_arr:
+              rz_compute_cpp = f"int64_t _rz = static_cast<int64_t>(p.{poly_z_arr}[_vi]);"
+          elif vtx_scalar_z:
+              rz_compute_cpp = f"int64_t _rz = static_cast<int64_t>(_vr.{vtx_scalar_z});"
+          else:
+              vz_clip_e = pick_vtx_expr((), [("pos", 2), ("p", 2), ("s", 2)])
+              vw_clip_e = pick_vtx_expr((), [("pos", 3), ("p", 3), ("s", 3)]) or vw_e
+              assert vz_clip_e, f"Clip Z missing in {v_fields}"
+              wbuf_cond = "static_cast<bool>(p.wbuffer)" if ("wbuffer" in p_map and p_map["wbuffer"][2] is None) else ("(rs_ && rs_->wbuffer)" if re.search(r"\brs_->wbuffer\b", r3dc_clean) else "false")
+              rz_compute_cpp = (
+                  f"const int64_t _zc = static_cast<int64_t>({vz_clip_e}); const int64_t _wc = static_cast<int64_t>({vw_clip_e}); int64_t _rz = 0x7FFE00LL; "
+                  f"if ({wbuf_cond}) {{ _rz = (_max_w > 0) ? ((_wc * 0xFFFFFELL) / std::max<int64_t>(_max_w, 1LL)) : _wc; }} "
+                  f"else if (_wc > 0) {{ _rz = (((_zc * 0x4000LL) / _wc) + 0x3FFFLL) << 9; }}"
+              )
+          poly_skip_cond = "p.degenerate"
+          if "shadow_mask" in p_map and p_map["shadow_mask"][2] is None: poly_skip_cond += " || p.shadow_mask"
+          if "shadow" in p_map and p_map["shadow"][2] is None: poly_skip_cond += " || p.shadow"
+          vx_base = vx_e.split(".")[1].split("[")[0]
+          vy_base = vy_e.split(".")[1].split("[")[0]
+          m_xs = re.search(rf"(?:->|\.)\s*{re.escape(vx_base)}(?:\[0\])?\s*>>\s*(\d+)", r3dc_clean)
+          m_ys = re.search(rf"(?:->|\.)\s*{re.escape(vy_base)}(?:\[1\])?\s*>>\s*(\d+)", r3dc_clean)
+          x_sh = int(m_xs.group(1)) if m_xs else 0
+          y_sh = int(m_ys.group(1)) if m_ys else 0
+          line_touched_stmt = "for (u32 _ly = 0; _ly < 192u; ++_ly) line_touched_[_ly] = true;" if "line_touched_" in r3dc_clean else ""
 
-          vr5_r3d_hdr = '''#include "core/nds.h"
+          vr5_r3d_hdr = """#include "core/nds.h"
           #include <algorithm>
           #include <cstdint>
           #include <ctime>
@@ -2965,10 +3116,10 @@ jobs:
             uint32_t first_vert;
             uint32_t vert_count;
             uint32_t tex_id;
-            uint8_t  prog_kind;   // 0=gouraud, 1=tex_opaque, 2=tex_alpha, 3=tex_decal
-            uint8_t  wrap_s;      // 0=clamp, 1=repeat, 2=mirror
-            uint8_t  wrap_t;      // 0=clamp, 1=repeat, 2=mirror
-            uint8_t  state_flags; // bit0=blend, bit1=depth_write, bit2=depth_lequal
+            uint8_t  prog_kind;
+            uint8_t  wrap_s;
+            uint8_t  wrap_t;
+            uint8_t  state_flags;
           };
           struct LeapVr5SceneDesc {
             const LeapVr5Vtx*   verts;
@@ -2992,6 +3143,11 @@ jobs:
             if constexpr (std::is_pointer_v<std::decay_t<TDst>>) return reinterpret_cast<uint32_t*>(d);
             else return reinterpret_cast<uint32_t*>(&d[0]);
           }
+          template <typename TV>
+          static inline const auto& leap_vr5_vref(const TV& v) noexcept {
+            if constexpr (std::is_pointer_v<std::decay_t<TV>>) return *v;
+            else return v;
+          }
           namespace {
           unsigned g_r3d_tmr_depth = 0u;
           bool g_r3d_sample_cur = false;
@@ -3005,7 +3161,7 @@ jobs:
             ~LeapR3dTimer() { if (--g_r3d_tmr_depth == 0u && __builtin_expect(t0 != 0, 0)) g_leap_diag_r3d_us += (leap_r3d_now_us() - t0); }
           };
           } // namespace
-          '''
+          """
           r3d_txt = vr5_r3d_hdr + "\n" + r3d_raw
           m_r3d = re.search(r"\bvoid\s+Renderer3D::render\s*\(\s*const\s+Gpu3D\s*&\s*\w+\s*\)\s*\{", r3d_txt)
           assert m_r3d
@@ -3030,7 +3186,10 @@ jobs:
           m_live_anc = re.search(r"\bu32\s+live\s*=\s*0\s*;", r3d_txt[m_r3d_cur.end():r3d_close_cur])
           assert m_live_anc, "u32 live = 0; anchor not found in Renderer3D::render"
           hook_pos = m_r3d_cur.end() + m_live_anc.start()
-          for field_pat in (r"\bout_dst_\s*=", r"\btoon6_\s*\["):
+          adv_pats = [r"\bout_dst_\s*=", r"\btoon6_\s*\["]
+          if vtx_advance_member:
+              adv_pats.append(rf"\b{re.escape(vtx_advance_member)}\s*=")
+          for field_pat in adv_pats:
               if not re.search(field_pat, r3d_txt[m_r3d_cur.end():hook_pos]):
                   for m_f in re.finditer(field_pat, r3d_txt[hook_pos:r3d_close_cur]):
                       f_abs = hook_pos + m_f.start()
@@ -3049,10 +3208,10 @@ jobs:
                               q += 1
                           if q > hook_pos and q <= r3d_close_cur: hook_pos = q
 
-          vr5_hook_cpp = f'''
+          vr5_hook_tpl = """
             // === V52: Nexell VR5 Host-Context Offscreen Hardware 3D Rasterizer (256x192 FBO_3D) ===
             uint32_t* const _vr5_out_dst = leap_vr5_dst_ptr(out_dst_);
-            if (_vr5_out_dst != nullptr && leap_vr5_3d_WantHw() && (dispcnt_ & 0x4000u) == 0u) {{
+            if (_vr5_out_dst != nullptr && leap_vr5_3d_WantHw() && (dispcnt_ & 0x4000u) == 0u) {
               LeapVr5SceneScopeGuard _vr5_ctx_scope;
               clear_line(0);
               const u32 _cc6665 = color_[row_of(0) + 1];
@@ -3064,17 +3223,17 @@ jobs:
               if (_vr5_vbo.capacity() < 6144u) _vr5_vbo.reserve(6144u);
               if (_vr5_batches.capacity() < 512u) _vr5_batches.reserve(512u);
               const bool _tex_master_on = (dispcnt_ & 1u) != 0u;
-              u64      _vr5_prev_tkey   = ~u64{{0}};
+              u64      _vr5_prev_tkey   = ~u64{0};
               uint32_t _vr5_prev_gl_tex = 0u;
               bool     _vr5_prev_cutout = false;
               bool     _vr5_prev_semi   = false;
               u32      _vr5_poly_drawn  = 0u;
-              for (u32 _pi = 0; _pi < npoly; ++_pi) {{
+              for (u32 _pi = 0; _pi < npoly; ++_pi) {
                 const Polygon& p = *polys[_pi];
-                if (p.degenerate || p.shadow_mask || p.shadow) continue;
-                const u32 _nv = static_cast<u32>(p.nverts);
+                if (__POLY_SKIP_COND__) continue;
+                const u32 _nv = static_cast<u32>(p.__POLY_NVERTS__);
                 if (_nv < 3u) continue;
-                const u32 _pattr = static_cast<u32>(p.attr);
+                const u32 _pattr = static_cast<u32>(p.__POLY_ATTR__);
                 const u32 _bmode = (_pattr >> 4) & 3u;
                 if (_bmode == 3u) continue;
                 const u32 _palpha = (_pattr >> 16) & 0x1Fu;
@@ -3094,15 +3253,15 @@ jobs:
                 const u32 _th_log2   = 3u + ((_tparam >> 23) & 7u);
                 const int32_t _tw_px = 1 << _tw_log2;
                 const int32_t _th_px = 1 << _th_log2;
-                if (_tex_master_on && _tfmt != 0u) {{
+                if (_tex_master_on && _tfmt != 0u) {
                   const u64 _tkey = (static_cast<u64>(_tparam & 0x3FF0FFFFu) << 16) | static_cast<u64>(p.texpal & 0xFFFFu);
-                  if (_tkey == _vr5_prev_tkey && _vr5_prev_gl_tex != 0u) {{
+                  if (_tkey == _vr5_prev_tkey && _vr5_prev_gl_tex != 0u) {
                     _gl_tex     = _vr5_prev_gl_tex;
                     _tex_cutout = _vr5_prev_cutout;
                     _tex_semi   = _vr5_prev_semi;
-                  }} else {{
-                    Shade _tsh{{}};
-                    if (texture_fields(_tsh, p)) {{
+                  } else {
+                    Shade _tsh{};
+                    if (texture_fields(_tsh, p)) {
                       bool _cut_out = false, _sem_out = false;
                       const u32 _tid = texcache_.leap_vr5_acquire_tex(
                           *vm_, _tsh.fmt, _tsh.base,
@@ -3110,7 +3269,7 @@ jobs:
                           _tsh.texpal, _tsh.alpha0,
                           _tsh.tex_ptr, _tsh.pal_ptr,
                           _cut_out, _sem_out);
-                      if (_tid != 0u) {{
+                      if (_tid != 0u) {
                         _gl_tex          = _tid;
                         _tex_cutout      = _cut_out;
                         _tex_semi        = _sem_out;
@@ -3118,10 +3277,10 @@ jobs:
                         _vr5_prev_gl_tex = _tid;
                         _vr5_prev_cutout = _cut_out;
                         _vr5_prev_semi   = _sem_out;
-                      }}
-                    }}
-                  }}
-                  if (_gl_tex != 0u) {{
+                      }
+                    }
+                  }
+                  if (_gl_tex != 0u) {
                     _has_tex = true;
                     const bool _srep  = (_tparam & (1u << 16)) != 0u;
                     const bool _trep  = (_tparam & (1u << 17)) != 0u;
@@ -3129,14 +3288,14 @@ jobs:
                     const bool _tflip = _trep && ((_tparam & (1u << 19)) != 0u);
                     _ws = _srep ? (_sflip ? 2u : 1u) : 0u;
                     _wt = _trep ? (_tflip ? 2u : 1u) : 0u;
-                  }}
-                }}
+                  }
+                }
                 uint8_t _pkind = 0u;
-                if (_has_tex) {{
+                if (_has_tex) {
                   if (_bmode == 1u) _pkind = 3u;
                   else if (_tex_cutout || _tex_semi) _pkind = 2u;
                   else _pkind = 1u;
-                }}
+                }
                 const bool _blend_on = (_palpha < 31u) || (_has_tex && _bmode != 1u && _tex_semi);
                 const bool _zwrite   = (_palpha == 31u) ? (!_tex_semi || _xlu_zw) : _xlu_zw;
                 const uint8_t _sflags = static_cast<uint8_t>((_blend_on ? 1u : 0u) | (_zwrite ? 2u : 0u) | (_dequal ? 4u : 0u));
@@ -3145,92 +3304,92 @@ jobs:
                 int32_t _min_s = 0x7FFFFFFF, _max_s = -0x7FFFFFFF;
                 int32_t _min_t = 0x7FFFFFFF, _max_t = -0x7FFFFFFF;
                 const u32 _nv_cap = (_nv <= 10u) ? _nv : 10u;
-                for (u32 _vi = 0; _vi < _nv_cap; ++_vi) {{
-                  const auto& _vr = {gpu_arg}.vertex(p.vtx[_vi]);
-                  const int64_t _wv = static_cast<int64_t>(p.w[_vi]);
+                for (u32 _vi = 0; _vi < _nv_cap; ++_vi) {
+                  const auto& _vr = __VTX_ELEM__;
+                  const int64_t _wv = static_cast<int64_t>(__VW_EXPR__);
                   if (_wv > _max_w) _max_w = _wv;
                   if (_wv < _min_w) _min_w = _wv;
-                  if (_has_tex) {{
+                  if (_has_tex) {
                     const int32_t _sv = static_cast<int32_t>(_vr.tex[0]);
                     const int32_t _tv = static_cast<int32_t>(_vr.tex[1]);
                     if (_sv < _min_s) _min_s = _sv;
                     if (_sv > _max_s) _max_s = _sv;
                     if (_tv < _min_t) _min_t = _tv;
                     if (_tv > _max_t) _max_t = _tv;
-                  }}
-                }}
+                  }
+                }
                 const bool _persp_w = (_min_w > 0 && _max_w > _min_w);
                 const int32_t _w16 = _tw_px << 4;
                 const int32_t _h16 = _th_px << 4;
                 int32_t _s_rebase = 0, _t_rebase = 0;
                 bool _fold_s_mirror = false, _fold_t_mirror = false;
-                if (_has_tex) {{
-                  if (_ws != 0u) {{
+                if (_has_tex) {
+                  if (_ws != 0u) {
                     const int32_t _tile_s0 = _min_s & ~(_w16 - 1);
-                    if (_max_s <= _tile_s0 + _w16) {{
+                    if (_max_s <= _tile_s0 + _w16) {
                       const bool _odd_s = ((_tile_s0 >> (_tw_log2 + 4u)) & 1) != 0;
                       _fold_s_mirror = (_ws == 2u) && _odd_s;
                       _s_rebase = _fold_s_mirror ? (_tile_s0 + _w16) : _tile_s0;
                       _ws = 0u;
-                    }} else {{
+                    } else {
                       const int32_t _s_per = _tw_px << ((_ws == 2u) ? 5 : 4);
                       _s_rebase = _min_s & ~(_s_per - 1);
-                    }}
-                  }}
-                  if (_wt != 0u) {{
+                    }
+                  }
+                  if (_wt != 0u) {
                     const int32_t _tile_t0 = _min_t & ~(_h16 - 1);
-                    if (_max_t <= _tile_t0 + _h16) {{
+                    if (_max_t <= _tile_t0 + _h16) {
                       const bool _odd_t = ((_tile_t0 >> (_th_log2 + 4u)) & 1) != 0;
                       _fold_t_mirror = (_wt == 2u) && _odd_t;
                       _t_rebase = _fold_t_mirror ? (_tile_t0 + _h16) : _tile_t0;
                       _wt = 0u;
-                    }} else {{
+                    } else {
                       const int32_t _t_per = _th_px << ((_wt == 2u) ? 5 : 4);
                       _t_rebase = _min_t & ~(_t_per - 1);
-                    }}
-                  }}
-                }}
+                    }
+                  }
+                }
                 const float _inv_w16 = 1.0f / static_cast<float>(_w16);
                 const float _inv_h16 = 1.0f / static_cast<float>(_h16);
                 LeapVr5Vtx _pverts[10];
-                for (u32 _vi = 0; _vi < _nv_cap; ++_vi) {{
-                  const auto& _vr = {gpu_arg}.vertex(p.vtx[_vi]);
-                  const int64_t _rx = static_cast<int64_t>(_vr.sx);
-                  const int64_t _ry = static_cast<int64_t>(_vr.sy);
-                  int64_t _rz = static_cast<int64_t>(p.z[_vi]);
+                for (u32 _vi = 0; _vi < _nv_cap; ++_vi) {
+                  const auto& _vr = __VTX_ELEM__;
+                  const int64_t _rx = static_cast<int64_t>(__VX_EXPR__);
+                  const int64_t _ry = static_cast<int64_t>(__VY_EXPR__);
+                  __RZ_COMPUTE__
                   if (_rz < 0) _rz = 0; else if (_rz > 0xFFFFFF) _rz = 0xFFFFFF;
-                  int32_t _nx = static_cast<int32_t>(((_rx * 65534LL) >> 8) - 32767LL);
-                  int32_t _ny = static_cast<int32_t>(((_ry * 65534LL) / 192LL) - 32767LL);
+                  int32_t _nx = static_cast<int32_t>(((_rx * 65534LL) >> (8 + __X_SH__)) - 32767LL);
+                  int32_t _ny = static_cast<int32_t>(((_ry * 65534LL) / (192LL << __Y_SH__)) - 32767LL);
                   int32_t _nz = static_cast<int32_t>(((_rz * 65534LL) / 0xFFFFFFLL) - 32767LL);
                   if (_dequal) _nz = (_nz > -32764) ? (_nz - 3) : -32767;
                   int16_t _nw = 32767;
-                  if (_persp_w) {{
-                    const int64_t _wv = static_cast<int64_t>(p.w[_vi]);
+                  if (_persp_w) {
+                    const int64_t _wv = static_cast<int64_t>(__VW_EXPR__);
                     const int32_t _ws16 = static_cast<int32_t>((_wv * 32767LL) / _max_w);
                     _nw = static_cast<int16_t>(_ws16 < 64 ? 64 : (_ws16 > 32767 ? 32767 : _ws16));
-                  }}
+                  }
                   u32 _cr = (static_cast<u32>(_vr.fcol[0]) >> 3) & 0x3Fu;
                   u32 _cg = (static_cast<u32>(_vr.fcol[1]) >> 3) & 0x3Fu;
                   u32 _cb = (static_cast<u32>(_vr.fcol[2]) >> 3) & 0x3Fu;
-                  if (_toon) {{
+                  if (_toon) {
                     const u32 _ti = (_cr >> 1) & 0x1Fu;
                     const u32 _tr = toon6_[0][_ti], _tg = toon6_[1][_ti], _tb = toon6_[2][_ti];
-                    if (!_hl) {{ _cr = _tr; _cg = _tg; _cb = _tb; }}
-                    else {{
+                    if (!_hl) { _cr = _tr; _cg = _tg; _cb = _tb; }
+                    else {
                       _cr = std::min<u32>(63u, _cr + _tr);
                       _cg = std::min<u32>(63u, _cg + _tg);
                       _cb = std::min<u32>(63u, _cb + _tb);
-                    }}
-                  }}
+                    }
+                  }
                   float _uf = 0.0f, _vf = 0.0f;
-                  if (_has_tex) {{
+                  if (_has_tex) {
                     const int32_t _sv = static_cast<int32_t>(_vr.tex[0]);
                     const int32_t _tv = static_cast<int32_t>(_vr.tex[1]);
                     const int32_t _sr = _fold_s_mirror ? (_s_rebase - _sv) : (_sv - _s_rebase);
                     const int32_t _tr = _fold_t_mirror ? (_t_rebase - _tv) : (_tv - _t_rebase);
                     _uf = static_cast<float>(_sr) * _inv_w16;
                     _vf = static_cast<float>(_tr) * _inv_h16;
-                  }}
+                  }
                   _pverts[_vi].x = static_cast<int16_t>(_nx < -32767 ? -32767 : (_nx > 32767 ? 32767 : _nx));
                   _pverts[_vi].y = static_cast<int16_t>(_ny < -32767 ? -32767 : (_ny > 32767 ? 32767 : _ny));
                   _pverts[_vi].z = static_cast<int16_t>(_nz < -32767 ? -32767 : (_nz > 32767 ? 32767 : _nz));
@@ -3241,29 +3400,29 @@ jobs:
                   _pverts[_vi].a = _a8;
                   _pverts[_vi].u = _uf;
                   _pverts[_vi].v = _vf;
-                }}
+                }
                 const uint32_t _first_v = static_cast<uint32_t>(_vr5_vbo.size());
-                for (u32 _ti = 1u; _ti + 1u < _nv_cap; ++_ti) {{
+                for (u32 _ti = 1u; _ti + 1u < _nv_cap; ++_ti) {
                   _vr5_vbo.push_back(_pverts[0]);
                   _vr5_vbo.push_back(_pverts[_ti]);
                   _vr5_vbo.push_back(_pverts[_ti + 1u]);
-                }}
+                }
                 const uint32_t _added_v = static_cast<uint32_t>(_vr5_vbo.size()) - _first_v;
-                if (!_vr5_batches.empty()) {{
+                if (!_vr5_batches.empty()) {
                   LeapVr5Batch& _last = _vr5_batches.back();
                   if (_last.prog_kind == _pkind && _last.tex_id == _gl_tex &&
                       _last.wrap_s == _ws && _last.wrap_t == _wt &&
                       _last.state_flags == _sflags &&
-                      (_last.first_vert + _last.vert_count) == _first_v) {{
+                      (_last.first_vert + _last.vert_count) == _first_v) {
                     _last.vert_count += _added_v;
                     ++_vr5_poly_drawn;
                     continue;
-                  }}
-                }}
-                _vr5_batches.push_back(LeapVr5Batch{{_first_v, _added_v, _gl_tex, _pkind, _ws, _wt, _sflags}});
+                  }
+                }
+                _vr5_batches.push_back(LeapVr5Batch{_first_v, _added_v, _gl_tex, _pkind, _ws, _wt, _sflags});
                 ++_vr5_poly_drawn;
-              }}
-              LeapVr5SceneDesc _sdesc{{}};
+              }
+              LeapVr5SceneDesc _sdesc{};
               _sdesc.verts            = _vr5_vbo.data();
               _sdesc.num_verts        = static_cast<uint32_t>(_vr5_vbo.size());
               _sdesc.batches          = _vr5_batches.data();
@@ -3271,16 +3430,31 @@ jobs:
               _sdesc.num_polys        = _vr5_poly_drawn;
               _sdesc.clear_color_6665 = _cc6665;
               _sdesc.clear_depth_24   = _cd24;
-              if (leap_vr5_3d_RenderScene(&_sdesc, _vr5_out_dst)) {{
-                for (u32 _ly = 0; _ly < 192u; ++_ly) line_touched_[_ly] = true;
+              if (leap_vr5_3d_RenderScene(&_sdesc, _vr5_out_dst)) {
+                __LINE_TOUCHED_STMT__
                 rendered_once_ = true;
                 return;
-              }}
-            }}
-          '''
-          r3d_txt = r3d_txt[:hook_pos] + vr5_hook_cpp + "\n  " + r3d_txt[hook_pos:]
+              }
+            }
+          """
+          for _k, _v in [
+              ("__POLY_SKIP_COND__", poly_skip_cond),
+              ("__POLY_NVERTS__", poly_nverts_f),
+              ("__POLY_ATTR__", poly_attr_f),
+              ("__VTX_ELEM__", vtx_elem_expr),
+              ("__VW_EXPR__", vw_e),
+              ("__VX_EXPR__", vx_e),
+              ("__VY_EXPR__", vy_e),
+              ("__RZ_COMPUTE__", rz_compute_cpp),
+              ("__X_SH__", str(x_sh)),
+              ("__Y_SH__", str(y_sh)),
+              ("__LINE_TOUCHED_STMT__", line_touched_stmt),
+          ]:
+              vr5_hook_tpl = vr5_hook_tpl.replace(_k, _v)
+          assert not re.search(r"__[A-Z0-9_]+__", vr5_hook_tpl), "Unreplaced template token in vr5_hook_tpl"
+          r3d_txt = r3d_txt[:hook_pos] + vr5_hook_tpl + "\n  " + r3d_txt[hook_pos:]
           open(r3d_path, "w", encoding="utf-8").write(r3d_txt)
-          log_patch("[V52-VR5-Render3D] Lean VR5 256x192 Hardware 3D Hook + direct p.texparam wrap/flip + GL_FLOAT UV + upstream SW-3D fallback")
+          log_patch(f"[V52-VR5-Render3D] Introspected VR5 256x192 HW-3D Hook (x={vx_e}>>{x_sh}, y={vy_e}>>{y_sh}, w={vw_e})")
           # 8. Scheduler: Fractional M/32 ARM9 + 50%/25% ARM7 Debt Coalescer + PXI Yield Coalescing:
           #    Why: Halves ARM7 context switches post-boot and batches multi-word PXI FIFO bursts before switching CPUs.
           sh_path = "dsperate_src/src/core/sched/scheduler.h"
@@ -3484,6 +3658,42 @@ jobs:
           #include <dlfcn.h>
           #include <fcntl.h>
           #include <linux/input.h>
+          #ifdef BTN_A
+          #undef BTN_A
+          #endif
+          #ifdef BTN_B
+          #undef BTN_B
+          #endif
+          #ifdef BTN_X
+          #undef BTN_X
+          #endif
+          #ifdef BTN_Y
+          #undef BTN_Y
+          #endif
+          #ifdef BTN_L
+          #undef BTN_L
+          #endif
+          #ifdef BTN_R
+          #undef BTN_R
+          #endif
+          #ifdef BTN_START
+          #undef BTN_START
+          #endif
+          #ifdef BTN_SELECT
+          #undef BTN_SELECT
+          #endif
+          #ifdef BTN_UP
+          #undef BTN_UP
+          #endif
+          #ifdef BTN_DOWN
+          #undef BTN_DOWN
+          #endif
+          #ifdef BTN_LEFT
+          #undef BTN_LEFT
+          #endif
+          #ifdef BTN_RIGHT
+          #undef BTN_RIGHT
+          #endif
           #include <sys/ioctl.h>
           #include <sys/stat.h>
           #include <sys/time.h>
@@ -6196,8 +6406,36 @@ jobs:
           LR_EOF
       - name: Cross-Compile Stripped dsperate_libretro.so & Run Binary Audit
         run: |
-          docker run --rm -i -v "$PWD:/work" -w /work ubuntu:18.04 bash << 'DOCKER_EOF'
+          UBU18_IMG=""
+          for cand in \
+            "public.ecr.aws/ubuntu/ubuntu:18.04" \
+            "public.ecr.aws/docker/library/ubuntu:18.04" \
+            "mirror.gcr.io/library/ubuntu:18.04" \
+            "ubuntu:18.04"; do
+            echo "Trying container image: $cand"
+            if docker pull "$cand"; then
+              UBU18_IMG="$cand"
+              break
+            fi
+          done
+          if [ -z "$UBU18_IMG" ]; then
+            echo "All registries rate-limited; importing Canonical Ubuntu 18.04 rootfs over HTTPS..."
+            for url in \
+              "https://partner-images.canonical.com/core/bionic/current/ubuntu-bionic-core-cloudimg-amd64-root.tar.gz" \
+              "https://cdimage.ubuntu.com/ubuntu-base/releases/18.04/release/ubuntu-base-18.04.5-base-amd64.tar.gz"; do
+              if curl -fsSL "$url" -o /tmp/ubu18_rootfs.tar.gz && [ -s /tmp/ubu18_rootfs.tar.gz ]; then
+                docker import /tmp/ubu18_rootfs.tar.gz local/ubuntu:18.04
+                rm -f /tmp/ubu18_rootfs.tar.gz
+                UBU18_IMG="local/ubuntu:18.04"
+                break
+              fi
+            done
+          fi
+          test -n "$UBU18_IMG"
+          echo "Using build container: $UBU18_IMG"
+          docker run --rm -i -v "$PWD:/work" -w /work "$UBU18_IMG" /bin/bash << 'DOCKER_EOF'
           set -e -o pipefail
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends \
