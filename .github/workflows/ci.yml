@@ -484,9 +484,11 @@ jobs:
               dst = os.path.join(inc_dir, d)
               if os.path.exists(src) and not os.path.exists(dst):
                   shutil.copytree(src, dst)
+          # Copy generic /usr/include/freetype2 FIRST, then arch-specific x86_64-linux-gnu/freetype2 SECOND
+          # so concrete ftconfig.h overwrites any multiarch dispatch wrapper!
           ft_dst = os.path.join(inc_dir, "freetype2")
           os.makedirs(ft_dst, exist_ok=True)
-          for ft_src in ("/usr/include/x86_64-linux-gnu/freetype2", "/usr/include/freetype2"):
+          for ft_src in ("/usr/include/freetype2", "/usr/include/x86_64-linux-gnu/freetype2"):
               if os.path.exists(ft_src):
                   subprocess.run(["cp", "-a", ft_src + "/.", ft_dst], check=True)
           if os.path.exists("/usr/include/ft2build.h"):
@@ -494,7 +496,7 @@ jobs:
           elif os.path.exists(os.path.join(ft_dst, "ft2build.h")):
               shutil.copy2(os.path.join(ft_dst, "ft2build.h"), os.path.join(inc_dir, "ft2build.h"))
 
-          # Sanitize any 64-bit host pointer/long macros in copied SDL/FreeType headers for 32-bit ARM
+          # Sanitize 64-bit host pointer/long/size_t macros AND strip X11/MMX host defines in copied SDL/FreeType headers
           for root_h, _, files_h in os.walk(inc_dir):
               for fn_h in files_h:
                   if fn_h.endswith(".h"):
@@ -502,53 +504,119 @@ jobs:
                       if os.path.islink(hp_h):
                           continue
                       ht = open(hp_h, "r", encoding="utf-8", errors="replace").read()
-                      ht_new = re.sub(r"(#\s*define\s+(?:SIZEOF_VOIDP|FT_SIZEOF_LONG)\s+)8\b", r"\g<1>4", ht)
+                      ht_new = re.sub(r"(#\s*define\s+(?:FT_)?SIZEOF_(?:VOIDP|LONG|SIZE_T|PTRDIFF_T)\s+)8\b", r"\g<1>4", ht)
+                      if fn_h.startswith("SDL_config"):
+                          ht_new = re.sub(r"(?m)^(\s*#\s*define\s+SDL_VIDEO_DRIVER_X11\w*.*)$", r"/* \1 */", ht_new)
+                          ht_new = re.sub(r"(?m)^(\s*#\s*define\s+SDL_ASSEMBLY_ROUTINES.*)$", r"/* \1 */", ht_new)
                       if ht_new != ht:
                           open(hp_h, "w", encoding="utf-8").write(ht_new)
 
-          # Build per-symbol .symver archive libleap_shim.a for functions re-versioned in glibc 2.22..2.27
-          arm_sys_libs = glob.glob("/usr/arm-linux-gnueabi/lib/libc.so.6") + glob.glob("/usr/arm-linux-gnueabi/lib/libm.so.6")
-          def find_arm_old_ver(sym_name):
-              best, best_tup = None, (-1, -1, -1)
-              for lp in arm_sys_libs:
-                  out = subprocess.check_output(["arm-linux-gnueabi-readelf", "-Ws", "--dyn-syms", lp]).decode("utf-8", "replace")
-                  for ln in out.splitlines():
-                      m = re.search(rf"\b{re.escape(sym_name)}@@?(GLIBC_2\.(\d+)(?:\.(\d+))?)\b", ln)
-                      if m:
-                          minor = int(m.group(2))
-                          patch = int(m.group(3) or 0)
-                          if minor <= 18 and (2, minor, patch) > best_tup:
-                              best_tup = (2, minor, patch)
-                              best = m.group(1)
-              return best
+          # Pre-flight verify sysroot ALSA + SDL (+ SDL_syswm.h) + FreeType2 + GLES2 headers compile cleanly on 32-bit ARM!
+          open("/tmp/sysroot_hdr_check.c", "w").write(
+              "#include <alsa/asoundlib.h>\n"
+              "#include <SDL/SDL.h>\n"
+              "#include <SDL/SDL_syswm.h>\n"
+              "#include <ft2build.h>\n"
+              "#include FT_FREETYPE_H\n"
+              "#include <GLES2/gl2.h>\n"
+              "#include <GLES2/gl2ext.h>\n"
+              "int sysroot_check_ptr_size[sizeof(void*) == 4 ? 1 : -1];\n"
+          )
+          subprocess.run([
+              "arm-linux-gnueabi-gcc-8", "-std=gnu99",
+              "-mcpu=cortex-a9", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-marm",
+              f"-I{inc_dir}", f"-I{inc_dir}/freetype2", f"-I{inc_dir}/SDL",
+              "-c", "/tmp/sysroot_hdr_check.c", "-o", "/tmp/sysroot_hdr_check.o"
+          ], check=True)
+          os.unlink("/tmp/sysroot_hdr_check.o")
+          print("[Sysroot] Pre-flight verified ALSA, SDL 1.2 (+ SDL_syswm.h), FreeType 2, and GLES2 headers on 32-bit ARM")
 
-          symver_specs = [
-              ("glob", "int", "const char *p, int f, int (*e)(const char *, int), void *g", "p, f, e, g", ""),
-              ("glob64", "int", "const char *p, int f, int (*e)(const char *, int), void *g", "p, f, e, g", ""),
-              ("fmemopen", "void *", "void *b, size_t s, const char *m", "b, s, m", "#include <stddef.h>\n"),
-              ("lgamma", "double", "double x", "x", ""),
-              ("lgammaf", "float", "float x", "x", ""),
-          ]
+          # Auto-discover ALL FUNC symbols in armel glibc 2.27 whose default @@GLIBC_2.XX is > 2.18
+          # and that possess a legacy @GLIBC_2.<=18 version, generating per-symbol .symver trampolines in libleap_shim.a
+          custom_shimmed = {
+              "powf", "expf", "logf", "exp2f", "log2f",
+              "explicit_bzero", "__explicit_bzero_chk", "reallocarray",
+              "getrandom", "getentropy", "memfd_create"
+          }
+          arm_sys_libs = []
+          for pat_l in ("libc.so.6", "libm.so.6", "libpthread.so.0", "librt.so.1", "libdl.so.2"):
+              arm_sys_libs.extend(glob.glob(f"/usr/arm-linux-gnueabi/lib/{pat_l}"))
+
+          sym_vers = {}
+          for lp in sorted(set(arm_sys_libs)):
+              out = subprocess.check_output(["arm-linux-gnueabi-readelf", "-Ws", "--dyn-syms", lp]).decode("utf-8", "replace")
+              for ln in out.splitlines():
+                  p = ln.split()
+                  if len(p) < 8 or not p[0].endswith(":"):
+                      continue
+                  st, sb, ndx, rn = p[3], p[4], p[6], p[7]
+                  if ndx == "UND" or st not in ("FUNC", "IFUNC") or sb not in ("GLOBAL", "WEAK"):
+                      continue
+                  m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(@@?)(GLIBC_2\.(\d+)(?:\.(\d+))?)$", rn)
+                  if not m:
+                      continue
+                  sn, sep, vtag, min_s, pat_s = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+                  tup = (2, int(min_s), int(pat_s or 0))
+                  info = sym_vers.setdefault(sn, {"def": None, "old": []})
+                  if sep == "@@":
+                      info["def"] = (tup, vtag)
+                  if tup[1] <= 18:
+                      info["old"].append((tup, vtag))
+
+          c_symver_specs = {
+              "glob":     ("int",         "const char *p, int f, int (*e)(const char *, int), void *g", "p, f, e, g", ""),
+              "glob64":   ("int",         "const char *p, int f, int (*e)(const char *, int), void *g", "p, f, e, g", ""),
+              "fmemopen": ("void *",      "void *b, size_t s, const char *m",                           "b, s, m",    "#include <stddef.h>\n"),
+              "lgamma":   ("double",      "double x",                                                   "x",          ""),
+              "lgammaf":  ("float",       "float x",                                                    "x",          ""),
+              "lgammal":  ("long double", "long double x",                                              "x",          ""),
+          }
           shim_objs = []
-          for sn, sret, sargs, scall, sinc in symver_specs:
-              vt = find_arm_old_ver(sn)
-              if not vt:
+          for sn in sorted(sym_vers):
+              if sn in custom_shimmed:
                   continue
-              sc_p = f"/tmp/leap_sv_{sn}.c"
+              d_info = sym_vers[sn]["def"]
+              olds = sym_vers[sn]["old"]
+              if not (d_info and d_info[0][1] > 18 and olds):
+                  continue
+              vt = max(olds, key=lambda x: x[0])[1]
               so_p = f"/tmp/leap_sv_{sn}.o"
-              open(sc_p, "w").write(
-                  f"{sinc}"
-                  f"extern {sret} __leap_old_{sn}({sargs});\n"
-                  f"__asm__(\".symver __leap_old_{sn}, {sn}@{vt}\");\n"
-                  f"__attribute__((noinline, visibility(\"hidden\")))\n"
-                  f"{sret} {sn}({sargs}) {{ return __leap_old_{sn}({scall}); }}\n"
-              )
-              subprocess.run([
-                  "arm-linux-gnueabi-gcc-8", "-std=gnu11",
-                  "-mcpu=cortex-a9", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-marm",
-                  "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror", "-c", sc_p, "-o", so_p
-              ], check=True)
+              if sn in c_symver_specs:
+                  sret, sargs, scall, sinc = c_symver_specs[sn]
+                  sc_p = f"/tmp/leap_sv_{sn}.c"
+                  open(sc_p, "w").write(
+                      f"{sinc}"
+                      f"extern {sret} __leap_old_{sn}({sargs});\n"
+                      f"__asm__(\".symver __leap_old_{sn}, {sn}@{vt}\");\n"
+                      f"__attribute__((noinline, visibility(\"hidden\")))\n"
+                      f"{sret} {sn}({sargs}) {{ return __leap_old_{sn}({scall}); }}\n"
+                  )
+                  subprocess.run([
+                      "arm-linux-gnueabi-gcc-8", "-std=gnu11",
+                      "-mcpu=cortex-a9", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-marm",
+                      "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror", "-c", sc_p, "-o", so_p
+                  ], check=True)
+              else:
+                  asm_p = f"/tmp/leap_sv_{sn}.S"
+                  open(asm_p, "w").write(
+                      ".syntax unified\n"
+                      ".arm\n"
+                      f".section .text.leap_sv_{sn},\"ax\",%progbits\n"
+                      ".align 2\n"
+                      f".globl {sn}\n"
+                      f".hidden {sn}\n"
+                      f".type {sn}, %function\n"
+                      f".symver __leap_old_{sn}, {sn}@{vt}\n"
+                      f"{sn}:\n"
+                      f"    b __leap_old_{sn}\n"
+                  )
+                  subprocess.run([
+                      "arm-linux-gnueabi-gcc-8",
+                      "-mcpu=cortex-a9", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-marm",
+                      "-c", asm_p, "-o", so_p
+                  ], check=True)
               shim_objs.append(so_p)
+
           if not shim_objs:
               open("/tmp/leap_sv_empty.c", "w").write("typedef int leap_sv_dummy_t;\n")
               subprocess.run(["arm-linux-gnueabi-gcc-8", "-marm", "-c", "/tmp/leap_sv_empty.c", "-o", "/tmp/leap_sv_empty.o"], check=True)
@@ -1258,8 +1326,8 @@ jobs:
           export CXX="arm-linux-gnueabi-g++-8"
           export AR="arm-linux-gnueabi-ar"
           export RANLIB="arm-linux-gnueabi-ranlib"
-          export ASFLAGS="-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm"
-          A9_FLAGS="-mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -O3 -ffast-math -fno-finite-math-only -fdata-sections -ffunction-sections -U__ARM_NEON -U__ARM_NEON__ -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector -I/tmp/armel_sysroot/include -I/tmp/armel_sysroot/include/freetype2 -I/tmp/armel_sysroot/include/SDL"
+          export ASFLAGS="-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -U__ARM_NEON -U__ARM_NEON__ -UHAVE_NEON"
+          A9_FLAGS="-mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -O3 -ffast-math -fno-finite-math-only -fdata-sections -ffunction-sections -DMESA_EGL_NO_X11_HEADERS -DEGL_NO_X11 -U__ARM_NEON -U__ARM_NEON__ -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector -I/tmp/armel_sysroot/include -I/tmp/armel_sysroot/include/freetype2 -I/tmp/armel_sysroot/include/SDL"
           export CFLAGS="$A9_FLAGS"
           export CXXFLAGS="$A9_FLAGS"
           export LDFLAGS="-L/tmp/armel_sysroot/lib -Wl,--gc-sections -Wl,--as-needed -static-libstdc++ -static-libgcc"
@@ -1280,6 +1348,8 @@ jobs:
               ("disable", "glslang"),
               ("disable", "spirv_cross"),
               ("disable", "slang"),
+              ("disable", "crtswitchres"),
+              ("disable", "switchres"),
               ("disable", "udev"),
               ("disable", "kms"),
               ("disable", "x11"),
@@ -1322,7 +1392,7 @@ jobs:
           python3 - << 'PY_CFGMK'
           import re
           mk = open("/work/ra_src/config.mk", "r").read()
-          mk = re.sub(r"\s-lEGL\b", "", mk)
+          mk = re.sub(r"\s-l(?:EGL|GL)\b", "", mk)
           m_libs = re.search(r"^LIBS\s*:?=(.*)$", mk, re.M)
           orig_libs = m_libs.group(1).strip() if m_libs else ""
           def set_mk(txt, k, v):
@@ -1336,14 +1406,19 @@ jobs:
               ("HAVE_EGL", "0"), ("HAVE_UDEV", "0"), ("HAVE_ALSA", "1"), ("HAVE_SDL", "1"),
               ("HAVE_FREETYPE", "1"), ("HAVE_RGUI", "1"), ("HAVE_THREADS", "1"),
               ("HAVE_ZLIB", "1"), ("HAVE_BUILTINZLIB", "1"), ("HAVE_RPNG", "1"), ("HAVE_NEON", "0"),
-              ("ASFLAGS", "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm"),
+              ("ASFLAGS", "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -U__ARM_NEON -U__ARM_NEON__ -UHAVE_NEON"),
+              ("GL_LIBS", ""),
               ("EGL_LIBS", ""),
               ("OPENGLES_LIBS", "/tmp/armel_sysroot/lib/libGLESv2.a /tmp/armel_sysroot/lib/libleap_shim.a -ldl"),
               ("GLES_LIBS", "/tmp/armel_sysroot/lib/libGLESv2.a /tmp/armel_sysroot/lib/libleap_shim.a -ldl"),
               ("LIBS", f"/tmp/armel_sysroot/lib/libleap_shim.a {orig_libs} /tmp/armel_sysroot/lib/libGLESv2.a /tmp/armel_sysroot/lib/libleap_shim.a -ldl -lm -lpthread -lrt"),
           ]:
               mk = set_mk(mk, k, v)
-          mk += "\nLDFLAGS += -Wl,--as-needed -Wl,--dynamic-list=/tmp/vr5_export.syms -static-libstdc++ -static-libgcc\n"
+          mk += (
+              "\nCFLAGS += -DMESA_EGL_NO_X11_HEADERS -DEGL_NO_X11\n"
+              "CXXFLAGS += -DMESA_EGL_NO_X11_HEADERS -DEGL_NO_X11\n"
+              "LDFLAGS += -Wl,--as-needed -Wl,-u,leap_vr5_host_get_egl -Wl,--dynamic-list=/tmp/vr5_export.syms -static-libstdc++ -static-libgcc\n"
+          )
           open("/work/ra_src/config.mk", "w").write(mk)
 
           ch = open("/work/ra_src/config.h", "r").read()
@@ -1353,15 +1428,16 @@ jobs:
           ch += (
               "\n#undef HAVE_EGL\n#undef HAVE_UDEV\n#undef HAVE_OPENGL1\n#undef HAVE_OPENGL_CORE\n"
               "#undef HAVE_OPENGLES3\n#undef HAVE_VULKAN\n#undef HAVE_SLANG\n#undef HAVE_GLSLANG\n"
-              "#undef HAVE_SPIRV_CROSS\n#undef __ARM_NEON__\n#undef __ARM_NEON\n"
+              "#undef HAVE_SPIRV_CROSS\n#undef HAVE_NEON\n#undef __ARM_NEON__\n#undef __ARM_NEON\n"
           )
           open("/work/ra_src/config.h", "w").write(ch)
           print("[RetroArch] Locked config.mk & config.h for VR5 GLES2 + ALSA + SDL + FreeType + RGUI")
           PY_CFGMK
 
           # 6. Introspect gfx_ctx_driver_t from retroarch.h, generate & pre-flight compile vr5_ctx.c,
-          #    register &gfx_ctx_vr5 in root retroarch.c (and verify via nm), isolate desktop-GL sdl_gl_ctx,
-          #    register leap_glibc218_shim.o + vr5_ctx.o in Makefile.common, and add libts.so.0 touchscreen hook
+          #    harvest actual GL/GLES context driver symbols from gfx/drivers_context/*.c & register &gfx_ctx_vr5
+          #    in const static gfx_ctx_driver_t *gfx_ctx_gl_drivers[] (verifying via nm), isolate sdl_gl_ctx & *neon*.o,
+          #    and add libts.so.0 touchscreen RETRO_DEVICE_POINTER hook
           python3 - << 'PY_RA_PATCH'
           import glob, os, re, shlex, subprocess
 
@@ -1405,6 +1481,7 @@ jobs:
           extra_cc_flags = []
           dry_make = subprocess.check_output(["make", "-n", "V=1"], cwd=ra_root).decode("utf-8", "replace")
           assert ("gl2.o" in dry_make or "gfx/drivers/gl.o" in dry_make), "GLES2 gl2.o renderer missing from make plan!"
+          use_griffin = ("griffin.o" in dry_make)
           for target_src in ("retroarch.c", "gfx/video_driver.c", "gfx/drivers/gl2.c"):
               for ln in dry_make.splitlines():
                   if target_src in ln and ("gcc" in ln or "cc" in ln):
@@ -1422,6 +1499,7 @@ jobs:
           a9_cc_base = [
               "arm-linux-gnueabi-gcc-8", "-std=gnu99",
               "-mcpu=cortex-a9", "-mtune=cortex-a9", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-marm",
+              "-DMESA_EGL_NO_X11_HEADERS", "-DEGL_NO_X11",
               "-U__ARM_NEON", "-U__ARM_NEON__", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-fno-stack-protector",
               "-Wno-unused-result", "-Wno-unused-variable",
               "-DHAVE_CONFIG_H",
@@ -1722,17 +1800,17 @@ jobs:
           vr5_ctx_path = os.path.join(ctx_dir, "vr5_ctx.c")
           open(vr5_ctx_path, "w", encoding="utf-8").write("\n".join(ctx_out))
 
-          # Declare extern const gfx_ctx_driver_t gfx_ctx_vr5; cleanly at file scope in retroarch.h
+          # Declare extern const gfx_ctx_driver_t gfx_ctx_vr5; immediately after `} gfx_ctx_driver_t;` in retroarch.h
           vh_txt = open(vcd_h_path, "r", encoding="utf-8", errors="replace").read()
           if "gfx_ctx_vr5" not in vh_txt:
               vh_new, n_vh = re.subn(
-                  r"(extern\s+const\s+gfx_ctx_driver_t\s+gfx_ctx_null\s*;)",
-                  r"extern const gfx_ctx_driver_t gfx_ctx_vr5;\n\1",
+                  r"(\}\s*gfx_ctx_driver_t\s*;)",
+                  r"\1\nextern const gfx_ctx_driver_t gfx_ctx_vr5;",
                   vh_txt, count=1
               )
               if n_vh == 0:
                   vh_new, n_vh = re.subn(
-                      r"(\}\s*gfx_ctx_driver_t\s*;)",
+                      r"(typedef\s+struct\s+[A-Za-z_]\w*\s+gfx_ctx_driver_t\s*;)",
                       r"\1\nextern const gfx_ctx_driver_t gfx_ctx_vr5;",
                       vh_txt, count=1
                   )
@@ -1743,77 +1821,117 @@ jobs:
           os.unlink("/tmp/vr5_ctx_preflight.o")
           print(f"[RetroArch] Generated & pre-flight compiled vr5_ctx.c ({len(desig)} designated members, {len(members)} total struct members)")
 
-          # 6d. Discover exact desktop-GL sdl_gl_ctx symbol name from disk (if present) so we isolate it cleanly
+          # 6d. Harvest actual GL/GLES context driver symbols directly from gfx/drivers_context/*.c on disk
+          #     and register &gfx_ctx_vr5 across ALL .c/.h/.inl/.cpp files (handles `const static` in RetroArch v1.9.7!)
           drop_ctx_syms = {"gfx_ctx_sdl_gl", "sdl_gl_ctx"}
+          pure_gl_syms, all_gl_syms = [], []
+          ctx_def_re = re.compile(r"\b(?:const\s+)?(?:gfx_ctx_driver_t|struct\s+gfx_ctx_driver)\s+([A-Za-z_]\w*)\s*=\s*\{")
+          for cfn in sorted(os.listdir(ctx_dir)):
+              if not cfn.endswith(".c") or cfn in ("vr5_ctx.c", "leap_glibc218_shim.c", "gfx_null_ctx.c"):
+                  continue
+              cfp = os.path.join(ctx_dir, cfn)
+              ctxt_d = open(cfp, "r", encoding="utf-8", errors="replace").read()
+              defs = ctx_def_re.findall(ctxt_d)
+              if cfn == "sdl_gl_ctx.c":
+                  drop_ctx_syms.update(defs)
+              if "GFX_CTX_OPENGL" in ctxt_d:
+                  for s in defs:
+                      if s not in all_gl_syms:
+                          all_gl_syms.append(s)
+                      if "GFX_CTX_VULKAN" not in ctxt_d and s not in pure_gl_syms:
+                          pure_gl_syms.append(s)
+
+          anchor_syms = pure_gl_syms if pure_gl_syms else all_gl_syms
+          assert anchor_syms, "No upstream GL/GLES gfx_ctx_driver_t definitions found in gfx/drivers_context/*.c!"
+          print(f"[RetroArch] Harvested {len(anchor_syms)} pure-GL/GLES context driver anchors from disk: {anchor_syms[:6]}")
+
+          skip_walk_dirs = {"deps", "libretro-common", ".git", "drivers_context"}
+          if not use_griffin:
+              skip_walk_dirs.add("griffin")
+
+          cand_files = []
+          for root_d, dirs_d, files_d in os.walk(ra_root):
+              dirs_d[:] = [d for d in sorted(dirs_d) if d not in skip_walk_dirs]
+              for fn_f in sorted(files_d):
+                  if fn_f.endswith((".c", ".h", ".inl", ".cpp", ".cxx")):
+                      cand_files.append(os.path.join(root_d, fn_f))
+
+          def mask_comments_and_pp(s):
+              s1 = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", lambda m: " " * len(m.group(0)), s)
+              return re.sub(r"(?m)^[ \t]*#[^\n]*", lambda m: " " * len(m.group(0)), s1)
+
+          def patch_with_anchors(syms_list):
+              are = re.compile(r"&\s*(?:" + "|".join(re.escape(s) for s in syms_list) + r")\b")
+              p_files = []
+              for cp in cand_files:
+                  ctxt = open(cp, "r", encoding="utf-8", errors="replace").read()
+                  if "&gfx_ctx_vr5" in ctxt or not are.search(ctxt):
+                      continue
+                  cmask = mask_comments_and_pp(ctxt)
+                  ins_positions = set()
+                  for m_a in are.finditer(cmask):
+                      pos = m_a.start()
+                      depth = 0
+                      i = pos - 1
+                      while i >= 0:
+                          ch_i = cmask[i]
+                          if ch_i == "}":
+                              depth += 1
+                          elif ch_i == "{":
+                              if depth == 0:
+                                  pre = cmask[max(0, i - 320):i].rstrip()
+                                  if pre.endswith("="):
+                                      decl_hdr = re.split(r"[;}]", pre)[-1].lower()
+                                      if not any(k in decl_hdr for k in ("_vk", "vulkan", "d3d", "metal")):
+                                          ins_positions.add(i + 1)
+                                      break
+                              else:
+                                  depth -= 1
+                          i -= 1
+                  if ins_positions:
+                      cnew = ctxt
+                      for ipos in sorted(ins_positions, reverse=True):
+                          cnew = cnew[:ipos] + "\n   &gfx_ctx_vr5," + cnew[ipos:]
+                      for dsym in sorted(drop_ctx_syms):
+                          cnew = re.sub(rf"&\s*{re.escape(dsym)}\s*,", "", cnew)
+                      open(cp, "w", encoding="utf-8").write(cnew)
+                      p_files.append(cp)
+              return p_files
+
+          patched_files = patch_with_anchors(anchor_syms)
+          if not patched_files and all_gl_syms != anchor_syms:
+              patched_files = patch_with_anchors(all_gl_syms)
+          assert patched_files, f"Could not locate GL context table using anchors {anchor_syms}!"
+
+          # Replace sdl_gl_ctx.c with a clean header-free stub so desktop <SDL/SDL_opengl.h> / <GL/gl.h> is never pulled in
           sdl_gl_c = os.path.join(ctx_dir, "sdl_gl_ctx.c")
           if os.path.exists(sdl_gl_c):
-              sgt = open(sdl_gl_c, "r", encoding="utf-8", errors="replace").read()
-              for m_sg in re.finditer(r"const\s+gfx_ctx_driver_t\s+([A-Za-z_]\w*)\s*=", sgt):
-                  drop_ctx_syms.add(m_sg.group(1))
+              open(sdl_gl_c, "w", encoding="utf-8").write("typedef int leap_sdl_gl_isolated_t;\n")
 
-          # Walk all .c files across /work/ra_src (starting with root retroarch.c!) to register &gfx_ctx_vr5
-          cand_cs = [
-              os.path.join(ra_root, "retroarch.c"),
-              os.path.join(ra_root, "driver.c"),
-              os.path.join(ra_root, "gfx/video_driver.c"),
-              os.path.join(ra_root, "gfx/video_context_driver.c"),
-          ]
-          for root_d, dirs_d, files_d in os.walk(ra_root):
-              dirs_d[:] = [d for d in sorted(dirs_d) if d not in ("deps", "libretro-common", ".git")]
-              for fn_c in sorted(files_d):
-                  if fn_c.endswith(".c") and fn_c not in ("vr5_ctx.c", "gfx_null_ctx.c", "leap_glibc218_shim.c"):
-                      fp_c = os.path.join(root_d, fn_c)
-                      if fp_c not in cand_cs:
-                          cand_cs.append(fp_c)
+          for cp in patched_files:
+              verify_c = cp if cp.endswith((".c", ".cpp")) else os.path.join(ra_root, "retroarch.c")
+              subprocess.run(a9_cc_base + ["-O0", "-c", verify_c, "-o", "/tmp/vd_preflight.o"], check=True)
+              nm_vd = subprocess.check_output(["arm-linux-gnueabi-nm", "/tmp/vd_preflight.o"]).decode("utf-8", "replace")
+              os.unlink("/tmp/vd_preflight.o")
+              assert "gfx_ctx_vr5" in nm_vd, f"gfx_ctx_vr5 was inside inactive #ifdef in {cp} (verified via {verify_c})!"
+              for dsym in sorted(drop_ctx_syms):
+                  assert dsym not in nm_vd, f"Desktop-GL {dsym} still referenced in {verify_c}!"
+              print(f"[RetroArch] Registered &gfx_ctx_vr5 in {cp} & verified active ELF symbol in {verify_c}")
 
-          pat_tbl = re.compile(
-              r"((?:static\s+)?(?:const\s+)?(?:gfx_ctx_driver_t|struct\s+gfx_ctx_driver)\s*\*\s*(?:const\s+)?([A-Za-z_]\w*)\s*\[\s*\]\s*=\s*\{)",
-              re.S
-          )
-          skip_arr_tags = ("vk", "vulkan", "d3d", "metal", "rsx", "orbis", "wiiu", "switch", "ctr")
-          patched_tables = 0
-          for cp in cand_cs:
-              if not os.path.exists(cp):
-                  continue
-              ctxt = open(cp, "r", encoding="utf-8", errors="replace").read()
-              if "gfx_ctx_" not in ctxt or "&gfx_ctx_vr5" in ctxt:
-                  continue
-              local_hits = [0]
-              def repl_tbl(m_t):
-                  arr_nm = m_t.group(2).lower()
-                  if any(k in arr_nm for k in skip_arr_tags):
-                      return m_t.group(0)
-                  local_hits[0] += 1
-                  return m_t.group(1) + "\n   &gfx_ctx_vr5,"
-              cnew = pat_tbl.sub(repl_tbl, ctxt)
-              if local_hits[0] == 0 and re.search(r"&\s*gfx_ctx_null\s*,", ctxt):
-                  cnew, n_fb = re.subn(r"(&\s*gfx_ctx_null\s*,)", r"&gfx_ctx_vr5,\n   \1", ctxt, count=1)
-                  local_hits[0] += n_fb
-              if local_hits[0] >= 1:
-                  for dsym in sorted(drop_ctx_syms):
-                      cnew = re.sub(rf"&\s*{re.escape(dsym)}\s*,", "", cnew)
-                  open(cp, "w", encoding="utf-8").write(cnew)
-                  patched_tables += local_hits[0]
-                  subprocess.run(a9_cc_base + ["-O0", "-c", cp, "-o", "/tmp/vd_preflight.o"], check=True)
-                  nm_vd = subprocess.check_output(["arm-linux-gnueabi-nm", "/tmp/vd_preflight.o"]).decode("utf-8", "replace")
-                  os.unlink("/tmp/vd_preflight.o")
-                  assert "gfx_ctx_vr5" in nm_vd, f"gfx_ctx_vr5 was inside inactive #ifdef in {cp}!"
-                  for dsym in sorted(drop_ctx_syms):
-                      assert dsym not in nm_vd, f"Desktop-GL {dsym} still referenced in {cp}!"
-                  print(f"[RetroArch] Registered &gfx_ctx_vr5 in {local_hits[0]} active table(s) & verified symbol in {cp}")
-
-          assert patched_tables >= 1, "No gfx_ctx_driver_t* table found across /work/ra_src!"
-
-          # 6e. Register leap_glibc218_shim.o + vr5_ctx.o in Makefile.common & strip desktop-GL sdl_gl_ctx.o
-          mk_path = os.path.join(ra_root, "Makefile.common")
-          mk_txt = open(mk_path, "r", encoding="utf-8", errors="replace").read()
-          mk_txt = re.sub(r"gfx/drivers_context/sdl_gl_ctx\.o", "", mk_txt)
-          if "gfx/drivers_context/leap_glibc218_shim.o" not in mk_txt:
-              mk_txt += "\nOBJ += gfx/drivers_context/leap_glibc218_shim.o\n"
-          if "gfx/drivers_context/vr5_ctx.o" not in mk_txt:
-              mk_txt += "OBJ += gfx/drivers_context/vr5_ctx.o\n"
-          open(mk_path, "w", encoding="utf-8").write(mk_txt)
-          print("[RetroArch] Updated Makefile.common (added leap_glibc218_shim.o + vr5_ctx.o, isolated sdl_gl_ctx.o)")
+          # 6e. Register leap_glibc218_shim.o + vr5_ctx.o in Makefile.common & strip desktop-GL sdl_gl_ctx.o and any *neon*.o
+          for mk_name in ("Makefile.common", "Makefile"):
+              mk_path = os.path.join(ra_root, mk_name)
+              if os.path.exists(mk_path):
+                  mk_txt = open(mk_path, "r", encoding="utf-8", errors="replace").read()
+                  mk_txt = re.sub(r"\S*sdl_gl_ctx\.o", "", mk_txt)
+                  mk_txt = re.sub(r"\S*neon\S*\.o", "", mk_txt)
+                  if mk_name == "Makefile.common":
+                      if "gfx/drivers_context/leap_glibc218_shim.o" not in mk_txt:
+                          mk_txt += "\nOBJ += gfx/drivers_context/leap_glibc218_shim.o\n"
+                      if "gfx/drivers_context/vr5_ctx.o" not in mk_txt:
+                          mk_txt += "OBJ += gfx/drivers_context/vr5_ctx.o\n"
+                  open(mk_path, "w", encoding="utf-8").write(mk_txt)
+          print("[RetroArch] Updated Makefile.common (added leap_glibc218_shim.o + vr5_ctx.o, isolated sdl_gl_ctx.o & *neon*.o)")
 
           # 6f. Add native libts.so.0 touchscreen RETRO_DEVICE_POINTER support to linuxraw_input.c
           lr_in_path = os.path.join(ra_root, "input/drivers/linuxraw_input.c")
@@ -1922,17 +2040,27 @@ jobs:
             python3 - << 'AUDIT_PY'
           import re, subprocess, sys
           p = subprocess.Popen(["arm-linux-gnueabi-objdump", "-d", "/work/out_pkg/retroarch"], stdout=subprocess.PIPE)
-          neon_re = re.compile(r"\b(vld[1-4]|vst[1-4]|vqadd|vqsub|vqdmul|vpadd|vmax\.|vmin\.|vcgt\.|vceq\.|vshl\.|vshr\.|vmul\.i|vadd\.i|vsub\.i)\b")
+          neon_re = re.compile(r"^(vld[1-4]|vst[1-4]|vqadd|vqsub|vqdmul|vpadd|vmax\.|vmin\.|vcgt\.|vceq\.|vshl\.|vshr\.|vmul\.i|vadd\.i|vsub\.i)\b")
           d16_re  = re.compile(r"\bd(1[6-9]|2[0-9]|3[01])\b")
           fn_re   = re.compile(r"^[0-9a-fA-F]+\s+<([^>]+)>:")
           cur_fn, neon_hits, d16_real = "<unknown>", [], []
           for raw in p.stdout:
               ln = raw.decode("utf-8", "replace")
               m = fn_re.match(ln)
-              if m: cur_fn = m.group(1); continue
-              if neon_re.search(ln) and len(neon_hits) < 20: neon_hits.append(f"[{cur_fn}] {ln.strip()}")
-              if d16_re.search(ln) and "unwind" not in cur_fn.lower() and len(d16_real) < 20:
-                  d16_real.append(f"[{cur_fn}] {ln.strip()}")
+              if m:
+                  cur_fn = m.group(1)
+                  continue
+              cols = ln.split("\t")
+              if len(cols) < 3:
+                  continue
+              mnem = cols[2].strip()
+              oper = cols[3].split(";")[0].strip() if len(cols) >= 4 else ""
+              if (".word" in mnem) or (".short" in mnem) or (".byte" in mnem):
+                  continue
+              if neon_re.search(mnem) and len(neon_hits) < 20:
+                  neon_hits.append(f"[{cur_fn}] {mnem} {oper}")
+              if mnem.startswith("v") and d16_re.search(oper) and "unwind" not in cur_fn.lower() and len(d16_real) < 20:
+                  d16_real.append(f"[{cur_fn}] {mnem} {oper}")
           p.wait()
           if neon_hits:
               print("FATAL NEON DETECTED:\n" + "\n".join(neon_hits)); sys.exit(1)
