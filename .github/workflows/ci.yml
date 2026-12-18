@@ -1,4 +1,4 @@
-name: Unified Step 54 (Direct-VRAM texture_fields Fix + 16-Bit/128px VMEM-Capped OOM-Proof VR5 Textures + Locked Fast D3D) - Build DSperate LeapsterGS Core
+name: Unified Step 55 (Native 512px 16-Bit Textures + 24-Bit Monotone Depth Fix + 1-Pass LUT Dirty-Tile Upload + Async VR5 Flush + Fast D3D) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step54-vr5-native-3d-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step55-vr5-native-3d-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
     steps:
       - name: Clone Upstream DSperate & dsperate-lr
         run: |
-          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step54_audit.txt build_dsperate_step54.log
+          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step55_audit.txt build_dsperate_step55.log
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/beebono/DSperate.git dsperate_src
           git clone --depth 1 https://github.com/thwonp/dsperate-lr.git dsperate_lr_src
           {
@@ -24,7 +24,7 @@ jobs:
             git -C dsperate_src log -1 --format="%H (%ci) %s"
             echo -n "thwonp/dsperate-lr: "
             git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-          } > dsperate_step54_audit.txt
+          } > dsperate_step55_audit.txt
       - name: Generate dsperate_libretro.info
         run: |
           cat << 'INFO_EOF' > dsperate_libretro.info
@@ -39,7 +39,7 @@ jobs:
           database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
           license = "GPLv3+"
           permissions = "dynarec_optional"
-          display_version = "v4.2.0-leapstergs-unified-v54-vr5-native-3d"
+          display_version = "v4.2.0-leapstergs-unified-v55-vr5-native-3d"
           supports_no_game = "false"
           firmware_count = 3
           firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -52,11 +52,11 @@ jobs:
           firmware2_path = "firmware.bin"
           firmware2_opt = "true"
           INFO_EOF
-      - name: Patch DSperate Core (Unified Step 54 All-Format Direct-VRAM VR5 TexCache + Multi-Tex GLSL + 5.5MB JIT Arena)
+      - name: Patch DSperate Core (Unified Step 55 All-Format Direct-VRAM VR5 TexCache + Multi-Tex GLSL + 5.5MB JIT Arena)
         run: |
           python3 - << 'PYEOF'
           import os, re
-          audit = open("dsperate_step54_audit.txt", "a", encoding="utf-8")
+          audit = open("dsperate_step55_audit.txt", "a", encoding="utf-8")
           def log_patch(msg):
               print(msg)
               audit.write(msg + "\n")
@@ -206,7 +206,7 @@ jobs:
           #      from lru_head_ in O(1) down to 5.5 MB with zero mid-gameplay ::malloc_trim(0) freezes.
           tc_path = "dsperate_src/src/core/gpu/texcache.h"
           tc_new = open(tc_path, "r", encoding="utf-8").read()
-          tc_new, n_tc = re.subn(r"BUDGET_BYTES\s*=\s*24u\s*<<\s*20", "BUDGET_BYTES = 7u << 19", tc_new, count=1)
+          tc_new, n_tc = re.subn(r"BUDGET_BYTES\s*=\s*24u\s*<<\s*20", "BUDGET_BYTES = 3u << 19", tc_new, count=1)
           lru_node_def = (
               "\n    struct LruNode {\n"
               "      LruNode* prev;\n"
@@ -295,7 +295,8 @@ jobs:
                      'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_vr5_diag_acq_fail;\n'
                      'extern "C" __attribute__((visibility("hidden"))) void leap_vr5_3d_QueueDeleteTex(unsigned handle);\n'
                      'extern "C" __attribute__((visibility("hidden"))) unsigned leap_vr5_3d_TouchHandle(unsigned handle);\n'
-                     'extern "C" __attribute__((visibility("hidden"))) unsigned leap_vr5_3d_UploadOrUpdateTex(unsigned cur_handle, unsigned w, unsigned h, bool has_cut, bool has_sem, const uint32_t* ds_texels, unsigned* out_gl_tid);\n')
+                     'extern "C" __attribute__((visibility("hidden"))) unsigned leap_vr5_3d_UploadOrUpdateTex(unsigned cur_handle, unsigned w, unsigned h, bool has_cut, bool has_sem, const uint32_t* ds_texels, unsigned* out_gl_tid);\n'
+                     'extern "C" __attribute__((visibility("hidden"))) unsigned leap_vr5_3d_UploadOrUpdateDirectTex(unsigned cur_handle, unsigned fmt, unsigned w, unsigned h, unsigned alpha0, const uint8_t* direct_tex, const uint16_t* direct_pal, bool* out_cut, bool* out_sem, unsigned* out_gl_tid);\n')
           tcc_txt = tcc_txt + open(tcc_path, "r", encoding="utf-8").read()
           tcc_txt, n_tck = re.subn(
               r"u32\s+lw\s*=\s*0\s*,\s*lh\s*=\s*0\s*;\s*while\s*\(\s*\(8u\s*<<\s*lw\)\s*<\s*width\s*\)\s*\+\+lw\s*;\s*while\s*\(\s*\(8u\s*<<\s*lh\)\s*<\s*height\s*\)\s*\+\+lh\s*;",
@@ -309,8 +310,8 @@ jobs:
             frame_ = nds_frame;
             decodes_ = 0;
             if (bytes_ <= BUDGET_BYTES) return;
-            constexpr size_t TARGET_BYTES = 3u << 20;  // 3.0 MB hysteresis target below 3.5 MB BUDGET_BYTES
-            const bool over_hard = (bytes_ > (4u << 20));  // 4.0 MB hard ceiling for sudden huge room loads
+            constexpr size_t TARGET_BYTES = 5u << 18;  // 1.25 MB hysteresis target below 1.5 MB BUDGET_BYTES
+            const bool over_hard = (bytes_ > (2u << 20));  // 2.0 MB hard ceiling for sudden huge room loads
             const unsigned max_evict = over_hard ? 256u : 8u;
             unsigned evicted = 0u;
             while (lru_root_.next != &lru_root_ && bytes_ > TARGET_BYTES && evicted < max_evict) {
@@ -379,13 +380,13 @@ jobs:
               "static inline uint64_t leap_vr5_hash_vram(uint64_t h, const void* ptr, size_t nbytes) noexcept {\n"
               "  if (!ptr || nbytes == 0u) return h;\n"
               "  const uint8_t* p = static_cast<const uint8_t*>(ptr);\n"
-              "  const size_t step = (nbytes > 8192u) ? 16u : 4u;\n"
               "  size_t i = 0u;\n"
-              "  for (; i + 4u <= nbytes; i += step) {\n"
-              "    uint32_t v; std::memcpy(&v, p + i, 4);\n"
-              "    h ^= v; h *= 1099511628211ULL;\n"
+              "  for (; i + 8u <= nbytes; i += 8u) {\n"
+              "    uint64_t v64; std::memcpy(&v64, p + i, 8);\n"
+              "    h ^= v64; h *= 1099511628211ULL;\n"
               "  }\n"
-              "  if (nbytes >= 4u) { uint32_t v; std::memcpy(&v, p + nbytes - 4u, 4); h ^= v; h *= 1099511628211ULL; }\n"
+              "  if (i + 4u <= nbytes) { uint32_t v32; std::memcpy(&v32, p + i, 4); h ^= v32; h *= 1099511628211ULL; i += 4u; }\n"
+              "  for (; i < nbytes; ++i) { h ^= p[i]; h *= 1099511628211ULL; }\n"
               "  return h;\n"
               "}\n"
               "void TextureCache::clear() { "
@@ -428,69 +429,11 @@ jobs:
               "      out_cutout = ent.vr5_has_cutout; out_semi = ent.vr5_has_semi;\n"
               "      return live_gl_tid;\n"
               "    }\n"
-              "    static std::vector<uint32_t> s_dec_buf;\n"
-              "    if (s_dec_buf.size() < npx) s_dec_buf.resize(npx);\n"
-              "    uint32_t* dst = s_dec_buf.data();\n"
               "    bool has_cut = false, has_sem = false;\n"
-              "    const u32 a0 = (alpha0 != 0u) ? 31u : 0u;\n"
-              "    switch (fmt) {\n"
-              "      case 1u: {\n"
-              "        for (size_t i = 0u; i < npx; ++i) {\n"
-              "          const u8 px = direct_tex[i];\n"
-              "          const u32 a3 = px >> 5;\n"
-              "          const u32 ta = (a3 << 2) + (a3 >> 1);\n"
-              "          if (ta == 0u) { has_cut = true; dst[i] = 0u; }\n"
-              "          else { if (ta < 31u) has_sem = true; dst[i] = (ta << 16) | (direct_pal[px & 0x1Fu] & 0x7FFFu); }\n"
-              "        }\n"
-              "        break;\n"
-              "      }\n"
-              "      case 2u: {\n"
-              "        for (size_t i = 0u; i < npx; ++i) {\n"
-              "          const u8 px = (direct_tex[i >> 2] >> ((i & 3u) << 1)) & 3u;\n"
-              "          const u32 ta = (px == 0u) ? a0 : 31u;\n"
-              "          if (ta == 0u) { has_cut = true; dst[i] = 0u; }\n"
-              "          else dst[i] = (31u << 16) | (direct_pal[px] & 0x7FFFu);\n"
-              "        }\n"
-              "        break;\n"
-              "      }\n"
-              "      case 3u: {\n"
-              "        for (size_t i = 0u; i < npx; ++i) {\n"
-              "          const u8 px = (i & 1u) ? (direct_tex[i >> 1] >> 4) : (direct_tex[i >> 1] & 0xFu);\n"
-              "          const u32 ta = (px == 0u) ? a0 : 31u;\n"
-              "          if (ta == 0u) { has_cut = true; dst[i] = 0u; }\n"
-              "          else dst[i] = (31u << 16) | (direct_pal[px] & 0x7FFFu);\n"
-              "        }\n"
-              "        break;\n"
-              "      }\n"
-              "      case 4u: {\n"
-              "        for (size_t i = 0u; i < npx; ++i) {\n"
-              "          const u8 px = direct_tex[i];\n"
-              "          const u32 ta = (px == 0u) ? a0 : 31u;\n"
-              "          if (ta == 0u) { has_cut = true; dst[i] = 0u; }\n"
-              "          else dst[i] = (31u << 16) | (direct_pal[px] & 0x7FFFu);\n"
-              "        }\n"
-              "        break;\n"
-              "      }\n"
-              "      case 6u: {\n"
-              "        for (size_t i = 0u; i < npx; ++i) {\n"
-              "          const u8 px = direct_tex[i];\n"
-              "          const u32 ta = px >> 3;\n"
-              "          if (ta == 0u) { has_cut = true; dst[i] = 0u; }\n"
-              "          else { if (ta < 31u) has_sem = true; dst[i] = (ta << 16) | (direct_pal[px & 7u] & 0x7FFFu); }\n"
-              "        }\n"
-              "        break;\n"
-              "      }\n"
-              "      default: {\n"
-              "        for (size_t i = 0u; i < npx; ++i) {\n"
-              "          u16 raw16; std::memcpy(&raw16, direct_tex + i * 2u, 2);\n"
-              "          if ((raw16 & 0x8000u) == 0u) { has_cut = true; dst[i] = 0u; }\n"
-              "          else dst[i] = (31u << 16) | (raw16 & 0x7FFFu);\n"
-              "        }\n"
-              "        break;\n"
-              "      }\n"
-              "    }\n"
               "    unsigned new_gl_tid = 0u;\n"
-              "    ent.vr5_tex_id = leap_vr5_3d_UploadOrUpdateTex(ent.vr5_tex_id, static_cast<unsigned>(width), static_cast<unsigned>(height), has_cut, has_sem, dst, &new_gl_tid);\n"
+              "    ent.vr5_tex_id = leap_vr5_3d_UploadOrUpdateDirectTex(\n"
+              "        ent.vr5_tex_id, static_cast<unsigned>(fmt), static_cast<unsigned>(width), static_cast<unsigned>(height),\n"
+              "        static_cast<unsigned>(alpha0), direct_tex, direct_pal, &has_cut, &has_sem, &new_gl_tid);\n"
               "    if (ent.vr5_tex_id != 0u && new_gl_tid != 0u) {\n"
               "      ent.vr5_validated_frame = frame_;\n"
               "      ent.vr5_direct_hash     = h64;\n"
@@ -1861,6 +1804,22 @@ jobs:
           m_ior = re.search(r"\bu32\s+Io::read\s*\(\s*Cpu\s+(\w+)\s*,\s*u32\s+(\w+)\s*,\s*u32\s+(\w+)\s*\)\s*\{", iot)
           assert m_ior
           ca, aa, wa = m_ior.group(1), m_ior.group(2), m_ior.group(3)
+          m_dres_fld = re.search(r"\bmath\.(div_res\w*)\s*=", ioc_raw)
+          m_rres_fld = re.search(r"\bmath\.((?:rem_res|div_rem)\w*)\s*=", ioc_raw)
+          div_res_fast_cpp = ""
+          if m_dres_fld and m_rres_fld:
+              drf, rrf = m_dres_fld.group(1), m_rres_fld.group(1)
+              div_res_fast_cpp = (
+                  f"if (_rca == Cpu::ARM9 && ({wa} == 32u) && (_raddr >= 0x04000290u && _raddr <= 0x040002ACu)) {{ "
+                  f"if (math.div_pending) {{ const u64 _now = nds_.sched.now(); if (_now >= math.div_ready_at) div_done(); "
+                  f"else if (nds_.sched.running() == nds_.arm9.get()) {{ const s32 _dc = std::max<s32>(1, static_cast<s32>(((_now < math.div_ready_at ? (math.div_ready_at - _now) : 1ULL) * g_leap_clk9_mul + 31u) >> 5)); "
+                  f"if (nds_.arm9->hot.cycle_budget > _dc + 2) {{ nds_.arm9->hot.cycle_budget -= _dc; div_done(); }} }} }} "
+                  f"if (!math.div_pending) {{ "
+                  f"if (_raddr == 0x040002A0u) {{ ++g_leap_diag_io_fast; return static_cast<u32>(math.{drf}); }} "
+                  f"if (_raddr == 0x040002A4u) {{ ++g_leap_diag_io_fast; return static_cast<u32>(static_cast<u64>(math.{drf}) >> 32); }} "
+                  f"if (_raddr == 0x040002A8u) {{ ++g_leap_diag_io_fast; return static_cast<u32>(math.{rrf}); }} "
+                  f"if (_raddr == 0x040002ACu) {{ ++g_leap_diag_io_fast; return static_cast<u32>(static_cast<u64>(math.{rrf}) >> 32); }} }} }}\n              "
+              )
           io_read_wrap = f"""u32 Io::read(Cpu {ca}, u32 {aa}, u32 {wa}) {{
             const Cpu _rca = {ca};
             const u32 _raddr = {aa};
@@ -1887,20 +1846,38 @@ jobs:
               }}
               if (((_raddr - 0x04000100u) <= 0xCu) && ((_raddr & 3u) == 0u) && {wa} == 16u) {{ ++g_leap_diag_io_fast; return timer_value(_rca, static_cast<int>((_raddr - 0x04000100u) >> 2)); }}
               if (_rca == Cpu::ARM9 && (_raddr == 0x04000600u || _raddr == 0x04000602u) && ({wa} == 16u || {wa} == 32u)) {{ ++g_leap_diag_io_fast; return nds_.gpu3d.read(_raddr, {wa}); }}
+              if (_rca == Cpu::ARM9 && _raddr == 0x04000304u && ({wa} == 16u || {wa} == 32u)) {{ ++g_leap_diag_io_fast; return powcnt1; }}
+              {div_res_fast_cpp}if (_rca == Cpu::ARM9 && _raddr == 0x040002B4u && {wa} == 32u) {{
+                if (math.sqrt_pending) {{
+                  const u64 _now = nds_.sched.now(), _rdy = math.sqrt_ready_at;
+                  if (_now >= _rdy) sqrt_done();
+                  else if (nds_.sched.running() == nds_.arm9.get()) {{
+                    const s32 _dcyc = std::max<s32>(1, static_cast<s32>(((_rdy - _now) * g_leap_clk9_mul + 31u) >> 5));
+                    if (nds_.arm9->hot.cycle_budget > _dcyc + 2) {{ nds_.arm9->hot.cycle_budget -= _dcyc; sqrt_done(); }}
+                  }}
+                }}
+                if (!math.sqrt_pending) {{ ++g_leap_diag_io_fast; return math.sqrt_res; }}
+              }}
               if (_rca == Cpu::ARM9 && (_raddr == 0x04000280u || _raddr == 0x040002B0u) && ({wa} == 16u || {wa} == 32u)) {{
                 const bool _is_div = (_raddr == 0x04000280u);
                 if (_is_div ? math.div_pending : math.sqrt_pending) {{
                   const u64 _now = nds_.sched.now(), _rdy = _is_div ? math.div_ready_at : math.sqrt_ready_at;
-                  if (_now < _rdy && nds_.sched.running() == nds_.arm9.get()) {{
+                  if (_now >= _rdy) {{
+                    if (_is_div) div_done(); else sqrt_done();
+                  }} else if (nds_.sched.running() == nds_.arm9.get()) {{
                     const s32 _dcyc = std::max<s32>(1, static_cast<s32>(((_rdy - _now) * g_leap_clk9_mul + 31u) >> 5));
                     if (nds_.arm9->hot.cycle_budget > _dcyc + 2) {{
                       ++g_leap_diag_io_fast;
                       nds_.arm9->hot.cycle_budget -= _dcyc;
                       if (_is_div) div_done(); else sqrt_done();
-                      return _is_div ? math.divcnt : math.sqrtcnt;
+                      return ({wa} == 16u) ? (_is_div ? math.divcnt : math.sqrtcnt) : ((_is_div ? math.divcnt : math.sqrtcnt) & 0xFFFFu);
                     }}
                     if (nds_.arm9->hot.cycle_budget > 2) nds_.arm9->hot.cycle_budget = 1;
                   }}
+                }}
+                if (!(_is_div ? math.div_pending : math.sqrt_pending) && {wa} == 16u) {{
+                  ++g_leap_diag_io_fast;
+                  return _is_div ? math.divcnt : math.sqrtcnt;
                 }}
               }}
             }}
@@ -1943,6 +1920,11 @@ jobs:
               }}
               if (!nds_.dsi && {wc_w} == 32u && {wc_addr} >= 0x04000400u && {wc_addr} < 0x040005CCu) {{
                 nds_.gpu3d.gx_port_write({wc_addr}, {wc_val});
+                return;
+              }}
+              if (!nds_.dsi && {wc_addr} >= 0x04000280u && {wc_addr} < 0x040002C0u) {{
+                ++g_leap_diag_io_fast;
+                write_inner({wc_cpu}, {wc_addr}, {wc_w}, {wc_val});
                 return;
               }}
             }}
@@ -2389,6 +2371,7 @@ jobs:
               '#include <ctime>\n'
               '#include <cstring>\n'
               '#include "core/types.h"\n'
+              'extern "C" __attribute__((visibility("hidden"))) void leap_vr5_3d_FlushReadback();\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_cull_hidden_3d;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_coalesce_hblank;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_skip_hb_irq;\n'
@@ -2447,7 +2430,7 @@ jobs:
           )
           bn, n_out_vis = re.subn(
               r"if\s*\(\s*draw\s*\)\s*\{\s*en\.render_line\(line\);\s*output_engine\(e,\s*line\);\s*\}",
-              "if (draw) { if (_need_comp) en.render_line(line); if (_vis_scr) output_engine(e, line); }",
+              "if (draw) { if (e == 0 && (_need_comp || _vis_scr)) leap_vr5_3d_FlushReadback(); if (_need_comp) en.render_line(line); if (_vis_scr) output_engine(e, line); }",
               bn, count=1
           )
           bn, n_spr_vis = re.subn(
@@ -2529,7 +2512,7 @@ jobs:
           m_rr = re.search(r"\bvoid\s+Gpu::render_ranges\s*\([^;{}]*\)\s*\{", gpuc_txt)
           assert m_rr
           rr_tmr = (
-              "\n  struct _Leap2dTimer { unsigned long long t0, r0; "
+              "\n  leap_vr5_3d_FlushReadback();\n  struct _Leap2dTimer { unsigned long long t0, r0; "
               "_Leap2dTimer(bool on) : t0(on ? leap_2d_now_us() : 0ULL), r0(g_leap_diag_r3d_us) {} "
               "~_Leap2dTimer() { if (__builtin_expect(t0 != 0ULL, 0)) { "
               "const unsigned long long dt = leap_2d_now_us() - t0, dr = g_leap_diag_r3d_us - r0; "
@@ -2608,6 +2591,9 @@ jobs:
             }
           }\n"""
           gpuc_txt = gpuc_txt.replace("void Gpu::capture(u32 line,", fast_cap_helper + "void Gpu::capture(u32 line,", 1)
+          m_gcap = re.search(r"\bvoid\s+Gpu::capture\s*\([^;{}]*\)\s*\{", gpuc_txt)
+          assert m_gcap
+          gpuc_txt = gpuc_txt[:m_gcap.end()] + "\n  leap_vr5_3d_FlushReadback();\n" + gpuc_txt[m_gcap.end():]
           gpuc_txt, n_ca15 = re.subn(r"kern::active::capture_a15\(src_a,\s*width,\s*dst\);", "if ((reinterpret_cast<uintptr_t>(dst) & 3u) == 0u) leap_capture_a15(src_a, width, dst); else kern::active::capture_a15(src_a, width, dst);", gpuc_txt, count=1)
           assert n_ca15 == 1
           open(gpuc_path, "w", encoding="utf-8").write(gpuc_txt)
@@ -4038,7 +4024,9 @@ jobs:
           x_sh = int(m_xs.group(1)) if m_xs else 0
           y_sh = int(m_ys.group(1)) if m_ys else 0
           log_patch(f"[V50-VR5-StepB-Schema] Polygon(n={poly_nverts_f}, v={poly_verts_f}[{vtx_ftype}]->{vtx_elem_expr}, attr={poly_attr_f}) Vertex(x={vx_e}>>{x_sh}, y={vy_e}>>{y_sh}, z={z_mode_tag}, w={vw_e})")
+          dequal_tol_expr = "(p.wbuffer ? 0x200LL : 0xFFLL)" if ("wbuffer" in p_map and p_map["wbuffer"][2] is None) else "0xFFLL"
           vr5_r3d_decls = """
+          #include <algorithm>
           #include <cstdint>
           #include <type_traits>
           #include <vector>
@@ -4070,6 +4058,7 @@ jobs:
             uint32_t            clear_depth_24;
             uint32_t            y_skip_mode;
           };
+          extern "C" LEAP_HIDDEN bool     g_leap_d3d_cull_hidden_phase;
           extern "C" LEAP_HIDDEN unsigned g_leap_vr5_diag_dispcnt;
           extern "C" LEAP_HIDDEN unsigned g_leap_vr5_diag_polys;
           extern "C" LEAP_HIDDEN unsigned g_leap_vr5_diag_tfmt_nz;
@@ -4136,7 +4125,7 @@ jobs:
                   hook_pos = advance_past_top_level_init(r3d_txt, m_r3d_cur.end(), hook_pos, req_pat)
           if vtx_advance_member and not re.search(rf"\b{re.escape(vtx_advance_member)}\s*=", r3d_txt[m_r3d_cur.end():hook_pos]):
               hook_pos = advance_past_top_level_init(r3d_txt, m_r3d_cur.end(), hook_pos, rf"\b{re.escape(vtx_advance_member)}\s*=")
-          log_patch("[V53-PreHookSlice] " + " ".join(r3d_txt[m_r3d_cur.end():hook_pos].strip().split())[:420])
+          log_patch("[V55-PreHookSlice] " + " ".join(r3d_txt[m_r3d_cur.end():hook_pos].strip().split())[:420])
           epilogue_pos = None
           for m_ro in re.finditer(r"\brendered_once_\s*=\s*true\s*;", r3d_txt[hook_pos:r3d_close_cur]):
               ro_abs = hook_pos + m_ro.start()
@@ -4148,7 +4137,8 @@ jobs:
                   epilogue_pos = ro_abs
           finish_stmt = "_vr5_hw_done = true;" if epilogue_pos is not None else "rendered_once_ = true; return;"
           vr5_hook_block = f"""
-            // === V50 Step-B: Nexell VR5 Offscreen Hardware 3D Rasterizer (256x192 FBO_3D) ===
+            // === V55 Step-B: Nexell VR5 Offscreen Hardware 3D Rasterizer (256x192 FBO_3D + 24-Bit Monotone Depth) ===
+            if (__builtin_expect(g_leap_d3d_cull_hidden_phase, 0)) {{ rendered_once_ = true; return; }}
             bool _vr5_hw_done = false; (void)_vr5_hw_done;
             uint32_t* const _vr5_out_dst = leap_vr5_dst_ptr(out_dst_);
             if (_vr5_out_dst != nullptr && leap_vr5_3d_WantHw() && (dispcnt_ & 0x4000u) == 0u) {{
@@ -4158,10 +4148,67 @@ jobs:
               const u32 _cd24   = static_cast<u32>(depth_[row_of(0) + 1]) & 0xFFFFFFu;
               static std::vector<LeapVr5Vtx>   _vr5_vbo;
               static std::vector<LeapVr5Batch> _vr5_batches;
+              static std::vector<int32_t>      _vr5_z_planes;
+              static std::vector<int16_t>      _vr5_z_mapped;
               _vr5_vbo.clear();
               _vr5_batches.clear();
+              _vr5_z_planes.clear();
               if (_vr5_vbo.capacity() < 6144u) _vr5_vbo.reserve(6144u);
               if (_vr5_batches.capacity() < 512u) _vr5_batches.reserve(512u);
+              if (_vr5_z_planes.capacity() < 2048u) _vr5_z_planes.reserve(2048u);
+
+              // Pre-pass: collect unique 24-bit NDS vertex depths <= clear_depth so distinct layered 2.5D sprites stay strictly separated in 16-bit Z
+              for (u32 _pi = 0; _pi < npoly; ++_pi) {{
+                const Polygon& p = *polys[_pi];
+                if ({poly_skip_cond}) continue;
+                const u32 _nv = static_cast<u32>(p.{poly_nverts_f});
+                if (_nv < 3u) continue;
+                const u32 _pattr = static_cast<u32>(p.{poly_attr_f});
+                if (((_pattr >> 4) & 3u) == 3u || ((_pattr >> 16) & 0x1Fu) == 0u) continue;
+                const bool _deq_pre = (_pattr & (1u << 14)) != 0u;
+                const u32 _nv_cap = (_nv <= 10u) ? _nv : 10u;
+                int64_t _max_w = 0;
+                for (u32 _vi = 0; _vi < _nv_cap; ++_vi) {{
+                  const auto& _vr = {vtx_elem_expr}; (void)_vr;
+                  const int64_t _wv = static_cast<int64_t>({vw_e});
+                  if (_wv > _max_w) _max_w = _wv;
+                }}
+                (void)_max_w;
+                for (u32 _vi = 0; _vi < _nv_cap; ++_vi) {{
+                  const auto& _vr = {vtx_elem_expr}; (void)_vr;
+                  {rz_compute_cpp}
+                  if (_rz < 0) _rz = 0; else if (_rz > 0xFFFFFF) _rz = 0xFFFFFF;
+                  if (static_cast<u32>(_rz) <= _cd24) {{
+                    _vr5_z_planes.push_back(static_cast<int32_t>(_rz));
+                    if (_deq_pre) {{
+                      const int64_t _rz_tol = std::max<int64_t>(0LL, _rz - {dequal_tol_expr});
+                      _vr5_z_planes.push_back(static_cast<int32_t>(_rz_tol));
+                    }}
+                  }}
+                }}
+              }}
+              std::sort(_vr5_z_planes.begin(), _vr5_z_planes.end());
+              _vr5_z_planes.erase(std::unique(_vr5_z_planes.begin(), _vr5_z_planes.end()), _vr5_z_planes.end());
+              _vr5_z_mapped.resize(_vr5_z_planes.size());
+              if (!_vr5_z_planes.empty()) {{
+                const size_t _zn = _vr5_z_planes.size();
+                if (_zn == 1u) {{
+                  _vr5_z_mapped[0] = 0;
+                }} else {{
+                  const int64_t _zmin = _vr5_z_planes.front();
+                  const int64_t _zmax = _vr5_z_planes.back();
+                  const int64_t _zspan = std::max<int64_t>(1LL, _zmax - _zmin);
+                  constexpr int32_t _Z_LO = -32680, _Z_HI = 32400, _Z_TOT = _Z_HI - _Z_LO;
+                  const int32_t _mstep = std::min<int32_t>(6, std::max<int32_t>(1, _Z_TOT / static_cast<int32_t>(_zn)));
+                  const int64_t _prop_bud = std::max<int64_t>(0LL, static_cast<int64_t>(_Z_TOT) - static_cast<int64_t>(_mstep) * static_cast<int64_t>(_zn - 1u));
+                  for (size_t _zi = 0u; _zi < _zn; ++_zi) {{
+                    const int32_t _mv = _Z_LO + static_cast<int32_t>(_zi) * _mstep
+                                      + static_cast<int32_t>(((_vr5_z_planes[_zi] - _zmin) * _prop_bud) / _zspan);
+                    _vr5_z_mapped[_zi] = static_cast<int16_t>(_mv < -32750 ? -32750 : (_mv > 32450 ? 32450 : _mv));
+                  }}
+                }}
+              }}
+
               g_leap_vr5_diag_dispcnt = dispcnt_;
               const bool _tex_master_on = (dispcnt_ & 1u) != 0u;
               u64      _vr5_prev_tkey   = ~u64{{0}};
@@ -4245,9 +4292,10 @@ jobs:
                   else if (_tex_cutout || _tex_semi) _pkind = 2u;
                   else _pkind = 1u;
                 }}
-                const bool _blend_on = (_palpha < 31u) || (_has_tex && _bmode != 1u && _tex_semi);
-                const bool _zwrite   = (_palpha == 31u) ? (!_tex_semi || _xlu_zw) : _xlu_zw;
-                const uint8_t _sflags = static_cast<uint8_t>((_blend_on ? 1u : 0u) | (_zwrite ? 2u : 0u) | (_dequal ? 4u : 0u));
+                const bool _blend_on   = (_palpha < 31u) || (_has_tex && _bmode != 1u && _tex_semi);
+                const bool _zwrite     = (_palpha == 31u) ? (!_tex_semi || _xlu_zw) : _xlu_zw;
+                const bool _use_lequal = _dequal || _blend_on;
+                const uint8_t _sflags  = static_cast<uint8_t>((_blend_on ? 1u : 0u) | (_zwrite ? 2u : 0u) | (_use_lequal ? 4u : 0u));
                 const uint8_t _a8 = static_cast<uint8_t>((_palpha * 255u + 15u) / 31u);
                 int64_t _max_w = 0, _min_w = 0x7FFFFFFFFFFFFFFFLL;
                 int32_t _min_s = 0x7FFFFFFF, _max_s = -0x7FFFFFFF;
@@ -4289,7 +4337,7 @@ jobs:
                   if (_wt != 0u) {{
                     const int32_t _tile_t0 = _min_t & ~(_h16 - 1);
                     if (_max_t <= _tile_t0 + _h16) {{
-                      const bool _odd_t = ((_tile_t0 >> (_th_log2 + 4u)) & 1) != 0;
+                      const bool _odd_t = ((_th_log2 + 4u) < 31u) && (((_tile_t0 >> (_th_log2 + 4u)) & 1) != 0);
                       _fold_t_mirror = (_wt == 2u) && _odd_t;
                       _t_rebase = _fold_t_mirror ? (_tile_t0 + _h16) : _tile_t0;
                       _wt = 0u;
@@ -4309,8 +4357,19 @@ jobs:
                   if (_rz < 0) _rz = 0; else if (_rz > 0xFFFFFF) _rz = 0xFFFFFF;
                   int32_t _nx = static_cast<int32_t>(((_rx * 65534LL) >> (8 + {x_sh})) - 32767LL);
                   int32_t _ny = static_cast<int32_t>(((_ry * 65534LL) / (192LL << {y_sh})) - 32767LL);
-                  int32_t _nz = static_cast<int32_t>(((_rz * 65534LL) / 0xFFFFFFLL) - 32767LL);
-                  if (_dequal) _nz = (_nz > -32764) ? (_nz - 3) : -32767;
+                  int32_t _nz = 32767;
+                  if (static_cast<u32>(_rz) <= _cd24) {{
+                    const int32_t _rz_q = static_cast<int32_t>(_dequal ? std::max<int64_t>(0LL, _rz - {dequal_tol_expr}) : _rz);
+                    if (!_vr5_z_planes.empty()) {{
+                      auto _zit = std::lower_bound(_vr5_z_planes.begin(), _vr5_z_planes.end(), _rz_q);
+                      if (_zit != _vr5_z_planes.end()) {{
+                        _nz = _vr5_z_mapped[static_cast<size_t>(_zit - _vr5_z_planes.begin())];
+                      }}
+                    }} else {{
+                      _nz = 0;
+                    }}
+                    if (_dequal) _nz = (_nz > -32764) ? (_nz - 2) : -32767;
+                  }}
                   int16_t _nw = 32767;
                   if (_persp_w) {{
                     const int64_t _wv = static_cast<int64_t>({vw_e});
@@ -4645,6 +4704,7 @@ jobs:
           LEAP_HIDDEN bool               g_leap_gov_in_3d          = false;
           LEAP_HIDDEN bool               g_leap_3d_heavy_debt      = false;
           LEAP_HIDDEN bool               g_leap_d3d_skip_geom      = false;
+          LEAP_HIDDEN bool               g_leap_d3d_cull_hidden_phase = false;
           LEAP_HIDDEN unsigned           g_leap_3d_cull_target     = 0;
           LEAP_HIDDEN unsigned           g_leap_3d_active_frame    = 0;
           LEAP_HIDDEN unsigned           g_leap_3d_fifo_words      = 0;
@@ -4810,7 +4870,8 @@ jobs:
           uint64_t t_vr5_vb_us = 0, t_vr5_gpu_us = 0, t_vr5_rb_us = 0;
           uint32_t t_vr5_scenes = 0, t_vr5_polys = 0, t_vr5_draws = 0;
           Vr53DMode cfg_vr5_3d_mode = Vr53DMode::Vr5Hw3D;
-          unsigned cfg_vr5_tex_max_dim = 128u;
+          unsigned cfg_vr5_tex_max_dim = 512u;
+          bool d3d_1scr_cull_opt = false;
           unsigned vr5_init_ms_logged = 0u;
           bool vr5_init_logged_to_tfp = false;
           bool auto_peek_top_on = true;
@@ -5217,7 +5278,7 @@ jobs:
             static constexpr unsigned V_GL_FRAMEBUFFER_COMPLETE      = 0x8CD5;
 
             static constexpr unsigned MAX_TEX_SLOTS                  = 256u;
-            static constexpr uint32_t DEFAULT_SOFT_VMEM_CAP          = 524288u; // 512 KB tile-aligned VR5 texture VMEM budget
+            static constexpr uint32_t DEFAULT_SOFT_VMEM_CAP          = 2097152u; // 2.0 MB tile-aligned VR5 texture VMEM budget
 
             struct Vr5TexSlot {
               unsigned gl_tid          = 0u;
@@ -5227,6 +5288,11 @@ jobs:
               uint8_t  fmt_kind        = 0u; // 1=RGB565, 2=RGBA5551, 3=RGBA4444, 4=RGBA8888
               uint32_t vmem_bytes      = 0u;
               uint64_t last_used_scene = 0ULL;
+              bool     has_cut         = false;
+              bool     has_sem         = false;
+              bool     band_valid      = false;
+              uint64_t pal_hash        = 0ULL;
+              uint64_t band_hash[8]    = {};
             };
 
             bool attempted        = false;
@@ -5265,7 +5331,11 @@ jobs:
             std::vector<uint32_t> ds_downsample_scratch;
             std::vector<uint32_t> tex_upload_scratch32;
             std::vector<uint16_t> tex_upload_scratch16;
+            std::vector<uint32_t> ds_direct32_scratch;
             std::vector<uint32_t> readback_scratch;
+            uint32_t*             pending_rb_dst       = nullptr;
+            uint32_t              pending_rb_yskip     = 0u;
+            uint64_t              pending_rb_submit_us = 0ULL;
             pthread_mutex_t       del_mtx = PTHREAD_MUTEX_INITIALIZER;
             std::vector<unsigned> pending_del_handles;
 
@@ -5451,6 +5521,10 @@ jobs:
               sl.fmt_kind = 0u;
               sl.vmem_bytes = 0u;
               sl.last_used_scene = 0ULL;
+              sl.has_cut = false;
+              sl.has_sem = false;
+              sl.band_valid = false;
+              sl.pal_hash = 0ULL;
               sl.gen = (sl.gen >= 0x00FFFFFEu) ? 1u : (sl.gen + 1u);
             }
 
@@ -6099,7 +6173,35 @@ jobs:
               }
             }
 
+            void flush_pending_readback_locked_ctx() {
+              if (!pending_rb_dst) return;
+              uint32_t* dst = pending_rb_dst;
+              const uint32_t ysk = pending_rb_yskip;
+              pending_rb_dst = nullptr;
+              const uint64_t tf0 = now_us();
+              if (p_glFinish) p_glFinish();
+              if (p_glGetError) {
+                const unsigned ge = p_glGetError();
+                if (ge != 0u) g_leap_vr5_diag_gl_err = ge;
+              }
+              const uint64_t tf1 = now_us();
+              unswizzle_fbo3d_to_ds6665(dst, ysk);
+              const uint64_t tf2 = now_us();
+              t_vr5_gpu_us += (tf1 - tf0);
+              t_vr5_rb_us  += (tf2 - tf1);
+              if (__builtin_expect(g_leap_prof_sample, 0)) {
+                g_leap_diag_r3d_us += (tf2 - tf0);
+              }
+            }
+
+            void flush_pending_readback() {
+              if (__builtin_expect(pending_rb_dst == nullptr, 1)) return;
+              CtxGuard ctx_guard(*this);
+              flush_pending_readback_locked_ctx();
+            }
+
             void purge_all_scene_textures() {
+              flush_pending_readback();
               pthread_mutex_lock(&del_mtx);
               pending_del_handles.clear();
               pthread_mutex_unlock(&del_mtx);
@@ -6125,6 +6227,7 @@ jobs:
               scope_switched = false;
               {
                 CtxGuard ctx_guard(*this);
+                flush_pending_readback_locked_ctx();
                 drain_deleted_textures_locked_ctx();
                 for (unsigned i = 1u; i < MAX_TEX_SLOTS; ++i) {
                   if (slots[i].gl_tid != 0u) free_slot_locked_ctx(i);
@@ -6180,10 +6283,10 @@ jobs:
                       }
                     }
                   }
-                  if (n_vis == 0u || (!has_sem && (n_vis * 2u < n_blk))) {
+                  if (n_vis == 0u || (!has_sem && (n_vis * 4u < n_blk))) {
                     out[size_t(oy) * size_t(uw) + size_t(ox)] = 0u;
                   } else {
-                    const unsigned oa = has_sem ? ((a_sum + (n_blk >> 1)) / n_blk) : 31u;
+                    const unsigned oa = has_sem ? std::max(1u, (a_sum + (n_blk >> 1)) / n_blk) : 31u;
                     if (oa == 0u) {
                       out[size_t(oy) * size_t(uw) + size_t(ox)] = 0u;
                     } else {
@@ -6203,6 +6306,7 @@ jobs:
               if (!ensure_init() || !ds_texels || w == 0u || h == 0u) return 0u;
               const uint64_t t0 = now_us();
               CtxGuard ctx_guard(*this);
+              flush_pending_readback_locked_ctx();
               drain_deleted_textures_locked_ctx();
 
               uint8_t fmt_kind = 4u; // 4 = RGBA8888 fallback
@@ -6225,7 +6329,7 @@ jobs:
                 }
               }
 
-              unsigned cur_cap = cfg_vr5_tex_max_dim ? cfg_vr5_tex_max_dim : 128u;
+              unsigned cur_cap = cfg_vr5_tex_max_dim ? cfg_vr5_tex_max_dim : 512u;
               for (unsigned attempt = 0u; attempt < 4u; ++attempt) {
                 const unsigned uw = std::max(8u, std::min(w, cur_cap));
                 const unsigned uh = std::max(8u, std::min(h, cur_cap));
@@ -6241,10 +6345,10 @@ jobs:
                     free_slot_locked_ctx(sidx);
                     sidx = 0u;
                   }
-                  // Proactively evict stale textures (>=2 scenes old) to stay within VR5's physical VMEM budget
-                  if (cur_scene_seq > 2ULL) {
+                  // Proactively evict stale textures (>=8 scenes old) to stay within VR5's physical VMEM budget without thrashing blink animations
+                  if (cur_scene_seq > 8ULL) {
                     while (live_tex_vmem_bytes + need_vmem > soft_vmem_cap) {
-                      if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 2ULL)) break;
+                      if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 8ULL)) break;
                     }
                   }
                   sidx = alloc_slot_index_locked_ctx();
@@ -6355,6 +6459,9 @@ jobs:
                     live_tex_vmem_bytes += need_vmem;
                     ++live_tex_count;
                   }
+                  sl.has_cut = has_cut;
+                  sl.has_sem = has_sem;
+                  sl.band_valid = false;
                   sl.last_used_scene = cur_scene_seq;
                   ++g_leap_vr5_diag_uploads;
                   g_leap_vr5_diag_nonwhite_px += nw_cnt;
@@ -6375,16 +6482,19 @@ jobs:
 
                 if (ge == V_GL_OUT_OF_MEMORY) {
                   ++g_leap_vr5_diag_oom_rec;
-                  if (live_tex_vmem_bytes > 163840u) {
-                    const uint32_t tightened = (live_tex_vmem_bytes * 7u) / 8u;
-                    if (tightened < soft_vmem_cap) soft_vmem_cap = std::max(163840u, tightened);
-                  }
                   const uint64_t allow_evict_sc = (cur_scene_seq > 0ULL) ? (cur_scene_seq - 1ULL) : 0ULL;
-                  for (int ev = 0; ev < 6; ++ev) {
+                  unsigned evicted_n = 0u;
+                  for (int ev = 0; ev < 12; ++ev) {
                     if (!evict_oldest_slot_locked_ctx(allow_evict_sc)) break;
+                    ++evicted_n;
+                  }
+                  if (live_tex_vmem_bytes > 524288u) {
+                    const uint32_t tightened = std::max<uint32_t>(524288u, live_tex_vmem_bytes + need_vmem / 2u);
+                    if (tightened < soft_vmem_cap) soft_vmem_cap = tightened;
                   }
                   if (p_glFinish) p_glFinish();
-                  if (cur_cap > 32u) cur_cap >>= 1;
+                  // Retry at full native resolution first if stale textures were freed; only step down cap if still OOM
+                  if ((attempt > 0u || evicted_n == 0u) && cur_cap > 64u) cur_cap >>= 1;
                   sidx = 0u;
                   continue;
                 }
@@ -6394,6 +6504,365 @@ jobs:
               }
 
               t_vr5_vb_us += (now_us() - t0);
+              return 0u;
+            }
+
+            static inline uint64_t fnv1a_dense(const void* ptr, size_t nbytes) noexcept {
+              uint64_t h = 14695981039346656037ULL;
+              if (!ptr || nbytes == 0u) return h;
+              const uint8_t* p = static_cast<const uint8_t*>(ptr);
+              size_t i = 0u;
+              for (; i + 4u <= nbytes; i += 4u) {
+                uint32_t v; std::memcpy(&v, p + i, 4);
+                h ^= v; h *= 1099511628211ULL;
+              }
+              for (; i < nbytes; ++i) { h ^= p[i]; h *= 1099511628211ULL; }
+              return h;
+            }
+
+            unsigned upload_or_update_direct_tex(
+                unsigned cur_handle, unsigned fmt, unsigned w, unsigned h, unsigned alpha0,
+                const uint8_t* direct_tex, const uint16_t* direct_pal,
+                bool* out_cut, bool* out_sem, unsigned* out_gl_tid) {
+              if (out_cut) *out_cut = false;
+              if (out_sem) *out_sem = false;
+              if (out_gl_tid) *out_gl_tid = 0u;
+              if (!ensure_init() || !direct_tex || w == 0u || h == 0u) return 0u;
+
+              const unsigned max_cap = cfg_vr5_tex_max_dim ? cfg_vr5_tex_max_dim : 512u;
+              const bool a0_trans = (alpha0 == 0u);
+              const size_t npx_tot = size_t(w) * size_t(h);
+              uint8_t fmt_kind = 0u;
+              bool has_cut = false, has_sem = false;
+
+              if (w <= max_cap && h <= max_cap) {
+                if (fmt >= 2u && fmt <= 4u) {
+                  if (!a0_trans && mode_565 != 0u) { fmt_kind = 1u; has_cut = false; has_sem = false; }
+                  else if (mode_5551 != 0u)        { fmt_kind = 2u; has_cut = a0_trans; has_sem = false; }
+                } else if (fmt == 1u) {
+                  for (size_t i = 0u; i < npx_tot; ++i) {
+                    const uint8_t a3m = direct_tex[i] & 0xE0u;
+                    if (a3m == 0u) has_cut = true;
+                    else if (a3m != 0xE0u) { has_sem = true; if (has_cut) break; }
+                  }
+                  if (has_sem && mode_4444 != 0u)       fmt_kind = 3u;
+                  else if (!has_sem && has_cut && mode_5551 != 0u) fmt_kind = 2u;
+                  else if (!has_sem && !has_cut && mode_565 != 0u) fmt_kind = 1u;
+                } else if (fmt == 6u) {
+                  for (size_t i = 0u; i < npx_tot; ++i) {
+                    const uint8_t a5m = direct_tex[i] & 0xF8u;
+                    if (a5m == 0u) has_cut = true;
+                    else if (a5m != 0xF8u) { has_sem = true; if (has_cut) break; }
+                  }
+                  if (has_sem && mode_4444 != 0u)       fmt_kind = 3u;
+                  else if (!has_sem && has_cut && mode_5551 != 0u) fmt_kind = 2u;
+                  else if (!has_sem && !has_cut && mode_565 != 0u) fmt_kind = 1u;
+                } else if (fmt == 7u) {
+                  if (mode_5551 != 0u) { fmt_kind = 2u; has_cut = true; has_sem = false; }
+                }
+              }
+
+              // Fallback to generic 32-bit + downsampler path only if >max_cap (e.g. 1024px) or 16-bit mode unavailable
+              if (fmt_kind == 0u || w > max_cap || h > max_cap) {
+                if (ds_direct32_scratch.size() < npx_tot) ds_direct32_scratch.resize(npx_tot);
+                uint32_t* dst = ds_direct32_scratch.data();
+                bool fcut = false, fsem = false;
+                const uint32_t a0 = (alpha0 != 0u) ? 31u : 0u;
+                switch (fmt) {
+                  case 1u:
+                    for (size_t i = 0u; i < npx_tot; ++i) {
+                      const uint8_t px = direct_tex[i];
+                      const uint32_t a3 = px >> 5, ta = (a3 << 2) + (a3 >> 1);
+                      if (ta == 0u) { fcut = true; dst[i] = 0u; }
+                      else { if (ta < 31u) fsem = true; dst[i] = (ta << 16) | (direct_pal[px & 0x1Fu] & 0x7FFFu); }
+                    }
+                    break;
+                  case 2u:
+                    for (size_t i = 0u; i < npx_tot; ++i) {
+                      const uint8_t px = (direct_tex[i >> 2] >> ((i & 3u) << 1)) & 3u;
+                      const uint32_t ta = (px == 0u) ? a0 : 31u;
+                      if (ta == 0u) { fcut = true; dst[i] = 0u; }
+                      else dst[i] = (31u << 16) | (direct_pal[px] & 0x7FFFu);
+                    }
+                    break;
+                  case 3u:
+                    for (size_t i = 0u; i < npx_tot; ++i) {
+                      const uint8_t px = (i & 1u) ? (direct_tex[i >> 1] >> 4) : (direct_tex[i >> 1] & 0xFu);
+                      const uint32_t ta = (px == 0u) ? a0 : 31u;
+                      if (ta == 0u) { fcut = true; dst[i] = 0u; }
+                      else dst[i] = (31u << 16) | (direct_pal[px] & 0x7FFFu);
+                    }
+                    break;
+                  case 4u:
+                    for (size_t i = 0u; i < npx_tot; ++i) {
+                      const uint8_t px = direct_tex[i];
+                      const uint32_t ta = (px == 0u) ? a0 : 31u;
+                      if (ta == 0u) { fcut = true; dst[i] = 0u; }
+                      else dst[i] = (31u << 16) | (direct_pal[px] & 0x7FFFu);
+                    }
+                    break;
+                  case 6u:
+                    for (size_t i = 0u; i < npx_tot; ++i) {
+                      const uint8_t px = direct_tex[i];
+                      const uint32_t ta = px >> 3;
+                      if (ta == 0u) { fcut = true; dst[i] = 0u; }
+                      else { if (ta < 31u) fsem = true; dst[i] = (ta << 16) | (direct_pal[px & 7u] & 0x7FFFu); }
+                    }
+                    break;
+                  default:
+                    for (size_t i = 0u; i < npx_tot; ++i) {
+                      uint16_t raw16; std::memcpy(&raw16, direct_tex + i * 2u, 2);
+                      if ((raw16 & 0x8000u) == 0u) { fcut = true; dst[i] = 0u; }
+                      else dst[i] = (31u << 16) | (raw16 & 0x7FFFu);
+                    }
+                    break;
+                }
+                if (out_cut) *out_cut = fcut;
+                if (out_sem) *out_sem = fsem;
+                return upload_or_update_tex(cur_handle, w, h, fcut, fsem, dst, out_gl_tid);
+              }
+
+              const uint64_t t0 = now_us();
+              CtxGuard ctx_guard(*this);
+              flush_pending_readback_locked_ctx();
+              drain_deleted_textures_locked_ctx();
+
+              size_t row_bytes = w, pal_bytes = 0u;
+              switch (fmt) {
+                case 1u: row_bytes = w;      pal_bytes = 32u * 2u;  break;
+                case 2u: row_bytes = w >> 2; pal_bytes = 4u * 2u;   break;
+                case 3u: row_bytes = w >> 1; pal_bytes = 16u * 2u;  break;
+                case 4u: row_bytes = w;      pal_bytes = 256u * 2u; break;
+                case 6u: row_bytes = w;      pal_bytes = 8u * 2u;   break;
+                default: row_bytes = w * 2u; pal_bytes = 0u;        break;
+              }
+
+              const unsigned num_bands = (h + 63u) >> 6; // 1..8 macro-tile bands of 64 rows
+              const uint64_t cur_pal_h = fnv1a_dense(direct_pal, pal_bytes);
+              uint64_t cur_band_h[8] = {};
+              for (unsigned b = 0u; b < num_bands; ++b) {
+                const unsigned r0 = b * 64u;
+                const unsigned rn = std::min(h, r0 + 64u) - r0;
+                cur_band_h[b] = fnv1a_dense(direct_tex + size_t(r0) * row_bytes, size_t(rn) * row_bytes);
+              }
+
+              unsigned sidx = 0u;
+              if (cur_handle != 0u) {
+                const unsigned cs = cur_handle & 0xFFu;
+                const uint32_t cg = cur_handle >> 8;
+                if (cs > 0u && cs < MAX_TEX_SLOTS && slots[cs].gl_tid != 0u && slots[cs].gen == cg) sidx = cs;
+              }
+
+              const uint32_t need_vmem = est_vmem_bytes(w, h, fmt_kind);
+              const bool can_reuse = (sidx != 0u && slots[sidx].gl_tid != 0u &&
+                                      slots[sidx].uw == w && slots[sidx].uh == h &&
+                                      slots[sidx].fmt_kind == fmt_kind && p_glTexSubImage2D != nullptr);
+
+              unsigned y_up0 = 0u, y_up1 = h;
+              if (can_reuse && slots[sidx].band_valid && slots[sidx].pal_hash == cur_pal_h) {
+                unsigned bf = 99u, bl = 0u;
+                for (unsigned b = 0u; b < num_bands; ++b) {
+                  if (slots[sidx].band_hash[b] != cur_band_h[b]) {
+                    if (b < bf) bf = b;
+                    bl = b;
+                  }
+                }
+                if (bf == 99u) {
+                  slots[sidx].has_cut = has_cut;
+                  slots[sidx].has_sem = has_sem;
+                  slots[sidx].last_used_scene = cur_scene_seq;
+                  if (out_cut) *out_cut = has_cut;
+                  if (out_sem) *out_sem = has_sem;
+                  if (out_gl_tid) *out_gl_tid = slots[sidx].gl_tid;
+                  t_vr5_vb_us += (now_us() - t0);
+                  return make_handle(sidx, slots[sidx].gen);
+                }
+                y_up0 = bf * 64u;
+                y_up1 = std::min(h, (bl + 1u) * 64u);
+              } else if (!can_reuse) {
+                if (sidx != 0u) { free_slot_locked_ctx(sidx); sidx = 0u; }
+                if (cur_scene_seq > 8ULL) {
+                  while (live_tex_vmem_bytes + need_vmem > soft_vmem_cap) {
+                    if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 8ULL)) break;
+                  }
+                }
+                sidx = alloc_slot_index_locked_ctx();
+                if (sidx == 0u) { t_vr5_vb_us += (now_us() - t0); return 0u; }
+              }
+
+              // Build L1 16-bit palette LUT (<= 256 entries = 512 bytes!) and decode [y_up0 .. y_up1) in 1 pass
+              uint16_t lut16[256] = {};
+              uint8_t  lut_nw[256] = {};
+              if (fmt >= 2u && fmt <= 4u) {
+                const unsigned n_col = (fmt == 2u) ? 4u : (fmt == 3u) ? 16u : 256u;
+                const bool r_hi = (fmt_kind == 1u) ? (mode_565 == 1u) : (mode_5551 == 1u);
+                for (unsigned c = 0u; c < n_col; ++c) {
+                  if (c == 0u && a0_trans) { lut16[0] = 0u; lut_nw[0] = 0u; continue; }
+                  const uint16_t p15 = direct_pal[c];
+                  const uint32_t r5 = p15 & 0x1Fu, g5 = (p15 >> 5) & 0x1Fu, b5 = (p15 >> 10) & 0x1Fu;
+                  const uint32_t c0 = r_hi ? r5 : b5, c2 = r_hi ? b5 : r5;
+                  lut_nw[c] = ((r5 & g5 & b5) != 31u) ? 1u : 0u;
+                  if (fmt_kind == 1u) {
+                    const uint32_t g6 = (g5 << 1) | (g5 >> 4);
+                    lut16[c] = static_cast<uint16_t>((c0 << 11) | (g6 << 5) | c2);
+                  } else {
+                    lut16[c] = static_cast<uint16_t>((c0 << 11) | (g5 << 6) | (c2 << 1) | 1u);
+                  }
+                }
+              } else if (fmt == 1u || fmt == 6u) {
+                const bool r_hi = (fmt_kind == 1u) ? (mode_565 == 1u) : (fmt_kind == 2u) ? (mode_5551 == 1u) : (mode_4444 == 1u);
+                for (unsigned px = 0u; px < 256u; ++px) {
+                  const uint32_t ta = (fmt == 1u) ? (((px >> 5) << 2) + (px >> 6)) : (px >> 3);
+                  if (ta == 0u) { lut16[px] = 0u; lut_nw[px] = 0u; continue; }
+                  const uint16_t p15 = direct_pal[px & ((fmt == 1u) ? 0x1Fu : 7u)];
+                  const uint32_t r5 = p15 & 0x1Fu, g5 = (p15 >> 5) & 0x1Fu, b5 = (p15 >> 10) & 0x1Fu;
+                  lut_nw[px] = ((r5 & g5 & b5) != 31u) ? 1u : 0u;
+                  if (fmt_kind == 1u) {
+                    const uint32_t c0 = r_hi ? r5 : b5, c2 = r_hi ? b5 : r5, g6 = (g5 << 1) | (g5 >> 4);
+                    lut16[px] = static_cast<uint16_t>((c0 << 11) | (g6 << 5) | c2);
+                  } else if (fmt_kind == 2u) {
+                    const uint32_t c0 = r_hi ? r5 : b5, c2 = r_hi ? b5 : r5;
+                    lut16[px] = static_cast<uint16_t>((c0 << 11) | (g5 << 6) | (c2 << 1) | 1u);
+                  } else {
+                    const uint32_t r4 = (r5 * 15u + 15u) / 31u, g4 = (g5 * 15u + 15u) / 31u, b4 = (b5 * 15u + 15u) / 31u;
+                    const uint32_t a4 = std::max<uint32_t>(1u, (ta * 15u + 15u) / 31u);
+                    const uint32_t c0 = r_hi ? r4 : b4, c2 = r_hi ? b4 : r4;
+                    lut16[px] = static_cast<uint16_t>((c0 << 12) | (g4 << 8) | (c2 << 4) | a4);
+                  }
+                }
+              }
+
+              const unsigned up_h = y_up1 - y_up0;
+              const size_t up_px = size_t(w) * size_t(up_h);
+              if (tex_upload_scratch16.size() < up_px) tex_upload_scratch16.resize(up_px);
+              uint16_t* dst16 = tex_upload_scratch16.data();
+              const uint8_t* src_sub = direct_tex + size_t(y_up0) * row_bytes;
+              unsigned nw_cnt = 0u;
+
+              if (fmt == 1u || fmt == 4u || fmt == 6u) {
+                for (size_t i = 0u; i < up_px; ++i) {
+                  const uint8_t b = src_sub[i];
+                  dst16[i] = lut16[b];
+                  nw_cnt += lut_nw[b];
+                }
+              } else if (fmt == 3u) {
+                const size_t nb = up_px >> 1;
+                for (size_t i = 0u; i < nb; ++i) {
+                  const uint8_t b = src_sub[i];
+                  const uint8_t p0 = b & 0xFu, p1 = b >> 4;
+                  dst16[i * 2u]      = lut16[p0];
+                  dst16[i * 2u + 1u] = lut16[p1];
+                  nw_cnt += unsigned(lut_nw[p0]) + unsigned(lut_nw[p1]);
+                }
+              } else if (fmt == 2u) {
+                const size_t nb = up_px >> 2;
+                for (size_t i = 0u; i < nb; ++i) {
+                  const uint8_t b = src_sub[i];
+                  const uint8_t p0 = b & 3u, p1 = (b >> 2) & 3u, p2 = (b >> 4) & 3u, p3 = b >> 6;
+                  dst16[i * 4u + 0u] = lut16[p0];
+                  dst16[i * 4u + 1u] = lut16[p1];
+                  dst16[i * 4u + 2u] = lut16[p2];
+                  dst16[i * 4u + 3u] = lut16[p3];
+                  nw_cnt += unsigned(lut_nw[p0]) + unsigned(lut_nw[p1]) + unsigned(lut_nw[p2]) + unsigned(lut_nw[p3]);
+                }
+              } else {
+                const bool r_hi = (mode_5551 == 1u);
+                for (size_t i = 0u; i < up_px; ++i) {
+                  uint16_t raw16; std::memcpy(&raw16, src_sub + i * 2u, 2);
+                  if ((raw16 & 0x8000u) == 0u) {
+                    dst16[i] = 0u;
+                  } else {
+                    const uint32_t r5 = raw16 & 0x1Fu, g5 = (raw16 >> 5) & 0x1Fu, b5 = (raw16 >> 10) & 0x1Fu;
+                    if ((r5 & g5 & b5) != 31u) ++nw_cnt;
+                    const uint32_t c0 = r_hi ? r5 : b5, c2 = r_hi ? b5 : r5;
+                    dst16[i] = static_cast<uint16_t>((c0 << 11) | (g5 << 6) | (c2 << 1) | 1u);
+                  }
+                }
+              }
+
+              const unsigned gl_fmt  = (fmt_kind == 1u) ? V_GL_RGB : V_GL_RGBA;
+              const unsigned gl_type = (fmt_kind == 1u) ? V_GL_UNSIGNED_SHORT_5_6_5
+                                     : (fmt_kind == 2u) ? V_GL_UNSIGNED_SHORT_5_5_5_1
+                                                        : V_GL_UNSIGNED_SHORT_4_4_4_4;
+
+              p_glPixelStorei(V_GL_UNPACK_ALIGNMENT, 2);
+              clear_gl_errors();
+              unsigned tid = 0u;
+              if (can_reuse) {
+                tid = slots[sidx].gl_tid;
+                p_glActiveTexture(V_GL_TEXTURE0);
+                p_glBindTexture(V_GL_TEXTURE_2D, tid);
+                p_glTexSubImage2D(V_GL_TEXTURE_2D, 0, 0, int(y_up0), int(w), int(up_h), gl_fmt, gl_type, dst16);
+              } else {
+                p_glGenTextures(1, &tid);
+                if (tid == 0u) { t_vr5_vb_us += (now_us() - t0); return 0u; }
+                p_glActiveTexture(V_GL_TEXTURE0);
+                p_glBindTexture(V_GL_TEXTURE_2D, tid);
+                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MIN_FILTER, V_GL_NEAREST);
+                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_MAG_FILTER, V_GL_NEAREST);
+                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_S, V_GL_CLAMP_TO_EDGE);
+                p_glTexParameteri(V_GL_TEXTURE_2D, V_GL_TEXTURE_WRAP_T, V_GL_CLAMP_TO_EDGE);
+                tex_wrap_cache[tid & 2047u] = 0u;
+                p_glTexImage2D(V_GL_TEXTURE_2D, 0, int(gl_fmt), int(w), int(h), 0, gl_fmt, gl_type, dst16);
+              }
+
+              const unsigned ge = p_glGetError ? p_glGetError() : 0u;
+              if (ge == 0u) {
+                Vr5TexSlot& sl = slots[sidx];
+                if (!can_reuse) {
+                  sl.gl_tid     = tid;
+                  sl.uw         = static_cast<uint16_t>(w);
+                  sl.uh         = static_cast<uint16_t>(h);
+                  sl.fmt_kind   = fmt_kind;
+                  sl.vmem_bytes = need_vmem;
+                  live_tex_vmem_bytes += need_vmem;
+                  ++live_tex_count;
+                }
+                sl.has_cut   = has_cut;
+                sl.has_sem   = has_sem;
+                sl.pal_hash  = cur_pal_h;
+                for (unsigned b = 0u; b < num_bands; ++b) sl.band_hash[b] = cur_band_h[b];
+                sl.band_valid = true;
+                sl.last_used_scene = cur_scene_seq;
+                ++g_leap_vr5_diag_uploads;
+                g_leap_vr5_diag_nonwhite_px += nw_cnt;
+                if (out_cut) *out_cut = has_cut;
+                if (out_sem) *out_sem = has_sem;
+                if (out_gl_tid) *out_gl_tid = tid;
+                t_vr5_vb_us += (now_us() - t0);
+                return make_handle(sidx, sl.gen);
+              }
+
+              if (!can_reuse && tid != 0u) {
+                tex_wrap_cache[tid & 2047u] = 0xFFu;
+                if (p_glDeleteTextures) p_glDeleteTextures(1, &tid);
+              } else if (can_reuse) {
+                free_slot_locked_ctx(sidx);
+              }
+              clear_gl_errors();
+              t_vr5_vb_us += (now_us() - t0);
+
+              // On rare 0x505 OOM, delegate to upload_or_update_tex for automatic stale-evict + mip-step recovery
+              if (ge == V_GL_OUT_OF_MEMORY) {
+                if (ds_direct32_scratch.size() < npx_tot) ds_direct32_scratch.resize(npx_tot);
+                uint32_t* dst = ds_direct32_scratch.data();
+                const uint32_t a0 = (alpha0 != 0u) ? 31u : 0u;
+                for (size_t i = 0u; i < npx_tot; ++i) {
+                  uint32_t ta = 31u, c15 = 0u;
+                  if (fmt == 1u) { const uint8_t px = direct_tex[i]; ta = ((px >> 5) << 2) + (px >> 6); c15 = direct_pal[px & 0x1Fu]; }
+                  else if (fmt == 2u) { const uint8_t px = (direct_tex[i >> 2] >> ((i & 3u) << 1)) & 3u; ta = px ? 31u : a0; c15 = direct_pal[px]; }
+                  else if (fmt == 3u) { const uint8_t px = (i & 1u) ? (direct_tex[i >> 1] >> 4) : (direct_tex[i >> 1] & 0xFu); ta = px ? 31u : a0; c15 = direct_pal[px]; }
+                  else if (fmt == 4u) { const uint8_t px = direct_tex[i]; ta = px ? 31u : a0; c15 = direct_pal[px]; }
+                  else if (fmt == 6u) { const uint8_t px = direct_tex[i]; ta = px >> 3; c15 = direct_pal[px & 7u]; }
+                  else { uint16_t raw16; std::memcpy(&raw16, direct_tex + i * 2u, 2); ta = (raw16 & 0x8000u) ? 31u : 0u; c15 = raw16; }
+                  dst[i] = (ta == 0u) ? 0u : ((ta << 16) | (c15 & 0x7FFFu));
+                }
+                if (out_cut) *out_cut = has_cut;
+                if (out_sem) *out_sem = has_sem;
+                return upload_or_update_tex(0u, w, h, has_cut, has_sem, dst, out_gl_tid);
+              }
+
+              g_leap_vr5_diag_gl_err = ge;
               return 0u;
             }
 
@@ -6498,6 +6967,7 @@ jobs:
               const uint64_t t0 = now_us();
               if (scene_scope_depth == 0u) ++cur_scene_seq;
               CtxGuard ctx_guard(*this);
+              flush_pending_readback_locked_ctx();
               drain_deleted_textures_locked_ctx();
 
               p_glBindFramebuffer(V_GL_FRAMEBUFFER, fbo_3d);
@@ -6509,7 +6979,7 @@ jobs:
               const float cg = float((desc->clear_color_6665 >> 8) & 0x3Fu) * (1.0f / 63.0f);
               const float cb = float((desc->clear_color_6665 >> 16) & 0x3Fu) * (1.0f / 63.0f);
               const float ca = float((desc->clear_color_6665 >> 24) & 0x1Fu) * (1.0f / 31.0f);
-              const float cd = float(desc->clear_depth_24 & 0xFFFFFFu) * (1.0f / 16777215.0f);
+              const float cd = 0.998f;
 
               p_glDepthMask(1);
               p_glClearColor(cr, cg, cb, ca);
@@ -6611,19 +7081,13 @@ jobs:
                 if (cur_blend == 1) p_glDisable(V_GL_BLEND);
               }
 
-              p_glFinish();
-              if (p_glGetError) {
-                const unsigned ge = p_glGetError();
-                if (ge != 0u) g_leap_vr5_diag_gl_err = ge;
-              }
+              p_glFlush();
               const uint64_t t2 = now_us();
-
-              unswizzle_fbo3d_to_ds6665(out_dst, desc->y_skip_mode);
-              const uint64_t t3 = now_us();
-
+              pending_rb_dst       = out_dst;
+              pending_rb_yskip     = desc->y_skip_mode;
+              pending_rb_submit_us = t2;
               t_vr5_vb_us  += (t1 - t0);
               t_vr5_gpu_us += (t2 - t1);
-              t_vr5_rb_us  += (t3 - t2);
               ++t_vr5_scenes;
               t_vr5_polys  += desc->num_polys;
               t_vr5_draws  += desc->num_batches;
@@ -6731,7 +7195,8 @@ jobs:
           void declare_options() {
             const retro_variable vars[] = {
               {"dsperate_leap_vr5_3d", "LeapsterGS VR5 GPU Step-B Hardware 3D; vr5_hw_3d|cpu_sw_3d"},
-              {"dsperate_leap_vr5_tex_cap", "LeapsterGS VR5 Max Texture Size; 128px (balanced)|64px (low-vmem)|256px (high)"},
+              {"dsperate_leap_vr5_tcap55", "LeapsterGS VR5 Max Texture Size; 512px (native sharp)|256px (balanced)|128px (low-vmem)"},
+              {"dsperate_leap_d3d_1scr", "LeapsterGS D3D Single-Screen Hidden-Phase Cull; disabled|enabled"},
               {"dsperate_leap_auto_peek_top", "LeapsterGS 2D Auto-Show Top When Bottom Black; enabled|disabled"},
               {"dsperate_leap_auto_gov", "LeapsterGS Unified 2D/3D Auto-Governor; enabled|disabled"},
               {"dsperate_leap_aud_sync", "LeapsterGS Audio Resampler (44.1kHz locked); 44.1kHz constant|44.1kHz raw"},
@@ -6850,8 +7315,9 @@ jobs:
             auto_peek_top_on = (opt("dsperate_leap_auto_peek_top") != "disabled");
             const std::string vr5_opt = opt("dsperate_leap_vr5_3d");
             cfg_vr5_3d_mode = (vr5_opt == "cpu_sw_3d") ? Vr53DMode::CpuSw3D : Vr53DMode::Vr5Hw3D;
-            const std::string vtc_opt = opt("dsperate_leap_vr5_tex_cap");
-            cfg_vr5_tex_max_dim = (vtc_opt == "64px (low-vmem)") ? 64u : (vtc_opt == "256px (high)") ? 256u : 128u;
+            const std::string vtc_opt = opt("dsperate_leap_vr5_tcap55");
+            cfg_vr5_tex_max_dim = (vtc_opt == "128px (low-vmem)") ? 128u : (vtc_opt == "256px (balanced)") ? 256u : 512u;
+            d3d_1scr_cull_opt = (opt("dsperate_leap_d3d_1scr") == "enabled");
             const std::string lay = opt("dsperate_leap_layout");
             LayoutMode new_lay = (lay == "top") ? LayoutMode::Top : (lay == "stacked") ? LayoutMode::Stacked : (lay == "bottom_locked") ? LayoutMode::BottomLocked : LayoutMode::Bottom;
             if (new_lay != cfg_layout || initial) {
@@ -6910,7 +7376,7 @@ jobs:
             if (!telemetry_on || tfp) return;
             tfp = std::fopen("/tmp/dsperate_telemetry.log", "w");
             if (tfp) {
-              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 54 (VR5 Step-B Offscreen Hardware 3D @ 256x192 + All-Fmt Direct-VRAM TexCache + 5.5MB JIT) ===\n", tfp);
+              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 55 (VR5 Step-B Offscreen Hardware 3D @ 256x192 + All-Fmt Direct-VRAM TexCache + 5.5MB JIT) ===\n", tfp);
               std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:vb:gp:rb|p:d) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n", tfp);
               std::fflush(tfp);
             }
@@ -6934,6 +7400,12 @@ jobs:
           }
           LEAP_HIDDEN unsigned leap_vr5_3d_UploadOrUpdateTex(unsigned cur_handle, unsigned w, unsigned h, bool has_cut, bool has_sem, const uint32_t* ds_texels, unsigned* out_gl_tid) {
             return g_vr5_3d.upload_or_update_tex(cur_handle, w, h, has_cut, has_sem, ds_texels, out_gl_tid);
+          }
+          LEAP_HIDDEN unsigned leap_vr5_3d_UploadOrUpdateDirectTex(unsigned cur_handle, unsigned fmt, unsigned w, unsigned h, unsigned alpha0, const uint8_t* direct_tex, const uint16_t* direct_pal, bool* out_cut, bool* out_sem, unsigned* out_gl_tid) {
+            return g_vr5_3d.upload_or_update_direct_tex(cur_handle, fmt, w, h, alpha0, direct_tex, direct_pal, out_cut, out_sem, out_gl_tid);
+          }
+          LEAP_HIDDEN void leap_vr5_3d_FlushReadback() {
+            g_vr5_3d.flush_pending_readback();
           }
           LEAP_HIDDEN bool leap_vr5_3d_RenderScene(const LeapVr5SceneDesc* desc, uint32_t* out_dst) {
             return g_vr5_3d.render_scene(desc, out_dst);
@@ -6978,7 +7450,7 @@ jobs:
           RETRO_API void retro_get_system_info(retro_system_info* info) {
             std::memset(info, 0, sizeof *info);
             info->library_name = "DSperate";
-            info->library_version = "v4.2.0-leapstergs-unified-v54-vr5-native-3d";
+            info->library_version = "v4.2.0-leapstergs-unified-v55-vr5-native-3d";
             info->valid_extensions = "nds|zip";
             info->need_fullpath = true;
             info->block_extract = true;
@@ -7187,7 +7659,7 @@ jobs:
                 } else {
                   target_clk9_mul32 = std::min(32u, auto_d3d_mul32 + d3d_u9_boost);
                 }
-                eff_fs_mode = (pace_debt_us > 26000) ? SkipMode::Deadline3 : SkipMode::Deadline2;
+                eff_fs_mode = (pace_debt_us > 44000) ? SkipMode::Deadline3 : SkipMode::Deadline2;
               } else if (gov_in_3d) {
                 const unsigned base_3d = (last_xit_per_f > 100u) ? std::max(12u, auto_3d_mul32) : ((last_xit_per_f > 40u) ? std::max(10u, auto_3d_mul32) : auto_3d_mul32);
                 target_clk9_mul32 = std::min(18u, base_3d + gov_u9_boost);
@@ -7276,7 +7748,7 @@ jobs:
                       if (should_skp) {
                         const int skp_n = (eff_fs_mode == SkipMode::Fixed1) ? 2
                                         : (eff_fs_mode == SkipMode::Fixed2) ? 4
-                                        : (pace_debt_us > 26000 && max_skips >= 3u) ? 4 : 2;
+                                        : (pace_debt_us > 44000 && max_skips >= 3u) ? 4 : 2;
                         d3d_skip_rem = skp_n - 1;
                         last_d3d_skip_tier = static_cast<unsigned>(skp_n);
                         want_skip = true;
@@ -7398,6 +7870,9 @@ jobs:
             }
             // Full-frame D3D geometry skip (active lines 0..191 + VBlank): only skip when pair-live & >=1 more skip follows (2 full build frames + 2-swap room warmup)
             g_leap_d3d_skip_geom = dual_3d_pair_live && want_skip && skip_cap_on && (d3d_skip_rem >= 1);
+            const int cur_eng_a_fb = (nds->io.powcnt1 & 0x8000u) ? top_fb_idx : btm_fb_idx;
+            g_leap_d3d_cull_hidden_phase = d3d_1scr_cull_opt && dual_3d_pair_live && !want_skip &&
+                                           (cfg_layout != LayoutMode::Stacked) && (cur_eng_a_fb != shown_fb_idx);
             g_leap_pow_toggled_frame = 0u;
             const bool active_3d_debt = !dual_3d_active && (tot_frames > 30u) && g_leap_skip_3d_geom && (max_skips > 0u) && (pace_debt_us > 5500);
             g_leap_3d_heavy_debt = active_3d_debt && (pace_debt_us > 35000);
@@ -7416,10 +7891,12 @@ jobs:
             if (sample_this) ++t_prof_f;
             const uint64_t tc0 = now_us();
             nds->run_frame();
+            g_vr5_3d.flush_pending_readback();
             const uint64_t t_after_core = now_us();
             t_core_us += (t_after_core - tc0);
             g_leap_prof_sample = false;
             g_leap_d3d_skip_geom = false;
+            g_leap_d3d_cull_hidden_phase = false;
             const unsigned cur_cdma = g_leap_diag_dma_cart;
             const unsigned frame_cdma = (cur_cdma >= prev_frame_cdma) ? (cur_cdma - prev_frame_cdma) : cur_cdma;
             prev_frame_cdma = cur_cdma;
@@ -7845,15 +8322,15 @@ jobs:
           set(CMAKE_ASM_FLAGS_INIT "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
           set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
           TC_EOF
-          rm -rf /work/build_step54
-          cmake -S /work/dsperate_src -B /work/build_step54 -G Ninja \
+          rm -rf /work/build_step55
+          cmake -S /work/dsperate_src -B /work/build_step55 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
             -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
             -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step54.log
-          ninja -C /work/build_step54 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step54.log
+            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step55.log
+          ninja -C /work/build_step55 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step55.log
           arm-linux-gnueabi-gcc-8 -std=gnu11 \
             -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
             -pthread -fPIC -fvisibility=hidden -O2 -fno-lto -fno-builtin \
@@ -7879,10 +8356,10 @@ jobs:
             -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
             -o /work/dsperate_libretro.so \
             /tmp/libretro_leapstergs.o \
-            /work/build_step54/src/core/libdsperate_core.a \
+            /work/build_step55/src/core/libdsperate_core.a \
             /tmp/leap_glibc217_shim.o \
             $VER_SCRIPT -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step54.log
+            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step55.log
           {
             echo ""
             echo "=== FINAL BINARY AUDIT (PRE-STRIP) ==="
@@ -7928,15 +8405,15 @@ jobs:
             arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
             echo "--- Stripped Binary Size: ---"
             ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-          } >> /work/dsperate_step54_audit.txt
+          } >> /work/dsperate_step55_audit.txt
           DOCKER_EOF
-      - name: Upload LeapsterGS DSperate Unified Step 54 (VR5 Step-B Hardware 3D) Core + Info + Audit Report
+      - name: Upload LeapsterGS DSperate Unified Step 55 (VR5 Step-B Hardware 3D) Core + Info + Audit Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dsperate_libretro_leapstergs_unified_step54_vr5_native_3d
+          name: dsperate_libretro_leapstergs_unified_step55_vr5_native_3d
           path: |
             dsperate_libretro.so
             dsperate_libretro.info
-            dsperate_step54_audit.txt
-            build_dsperate_step54.log
+            dsperate_step55_audit.txt
+            build_dsperate_step55.log
