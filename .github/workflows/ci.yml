@@ -4199,6 +4199,18 @@ jobs:
           #include <dlfcn.h>
           #include <fcntl.h>
           #include <linux/input.h>
+          #undef BTN_A
+          #undef BTN_B
+          #undef BTN_X
+          #undef BTN_Y
+          #undef BTN_L
+          #undef BTN_R
+          #undef BTN_START
+          #undef BTN_SELECT
+          #undef BTN_UP
+          #undef BTN_DOWN
+          #undef BTN_LEFT
+          #undef BTN_RIGHT
           #include <sys/ioctl.h>
           #include <sys/stat.h>
           #include <sys/time.h>
