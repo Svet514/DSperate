@@ -1,4 +1,4 @@
-name: Unified Step 58.2 (VR5 Rear-Plane Bitmap 0x4000 + Smart Light-Scene D3D Clock + All-Build Hidden-Phase Cull + 146ms VR5 Init + 6.5MB JIT) - Build DSperate LeapsterGS Core
+name: Unified Step 59 (D3D Turbo Default + Sync GXFIFO Bulk DMA & Early-Drop + 2.5D Quad Sub-Crop Guard + Safe Fast-IO + D3D 25% ARM7) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step58-2-vr5-native-3d-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step59-vr5-native-3d-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
     steps:
       - name: Clone Upstream DSperate & dsperate-lr
         run: |
-          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step58_2_audit.txt build_dsperate_step58_2.log
+          rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_audit.txt build_dsperate_step59.log
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/beebono/DSperate.git dsperate_src
           git clone --depth 1 https://github.com/thwonp/dsperate-lr.git dsperate_lr_src
           {
@@ -24,7 +24,7 @@ jobs:
             git -C dsperate_src log -1 --format="%H (%ci) %s"
             echo -n "thwonp/dsperate-lr: "
             git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-          } > dsperate_step58_2_audit.txt
+          } > dsperate_step59_audit.txt
       - name: Generate dsperate_libretro.info
         run: |
           cat << 'INFO_EOF' > dsperate_libretro.info
@@ -39,7 +39,7 @@ jobs:
           database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
           license = "GPLv3+"
           permissions = "dynarec_optional"
-          display_version = "v4.2.0-leapstergs-unified-v58.2-vr5-native-3d"
+          display_version = "v4.2.0-leapstergs-unified-v59-vr5-native-3d"
           supports_no_game = "false"
           firmware_count = 3
           firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -52,11 +52,11 @@ jobs:
           firmware2_path = "firmware.bin"
           firmware2_opt = "true"
           INFO_EOF
-      - name: Patch DSperate Core (Unified Step 58.2 VR5 Rear-Plane Bitmap + Smart Light-Scene D3D Clock + All-Build Hidden Cull + 6.5MB JIT)
+      - name: Patch DSperate Core (Unified Step 59 D3D Turbo + Sync GXFIFO DMA & Early-Drop + 2.5D Quad Sub-Crop + Safe Fast-IO + D3D 25% ARM7)
         run: |
           python3 - << 'PYEOF'
           import os, re
-          audit = open("dsperate_step58_2_audit.txt", "a", encoding="utf-8")
+          audit = open("dsperate_step59_audit.txt", "a", encoding="utf-8")
           def log_patch(msg):
               print(msg)
               audit.write(msg + "\n")
@@ -1204,14 +1204,15 @@ jobs:
                   }
                 }
                 cache_.restore(s1);
-                if (ftime && hdst == 0xFF) {
+                if (hdst == 0xFF) {
+                  const bool _no_dyn_cost = (ftime || const_cost);
                   u32 _keep = 0u;
                   const u32 _phd = load ? pinned_host(rd) : 0xFFu;
                   for (u32 _s = 0; _s < RegCache::NSLOT; ++_s) {
                     const u32 _h = RegCache::HOST[_s], _g = s1.slots[_s].guest;
                     if (_g != RegCache::NONE && _g == s0.slots[_s].guest && !(load && (_g == rd || _h == _phd))) {
-                      if ((_h >= 4u && _h <= 11u && _h != SCRATCH1 && _h != SCRATCH2 && _h != SCRATCH3) || _h == SCRATCH4) _keep |= (1u << _h);
-                      else if (!load) {
+                      if ((_h >= 4u && _h <= 11u && _h != SCRATCH1 && _h != SCRATCH2 && _h != SCRATCH3 && (_no_dyn_cost || _h != SCRATCH4)) || (_no_dyn_cost && _h == SCRATCH4)) _keep |= (1u << _h);
+                      else if (!load && _no_dyn_cost) {
                         if ((_h == SCRATCH1 && a == 1) || (_h == SCRATCH2 && data == 2) || (_h == SCRATCH3 && !(a == 2 && data == 1))) _keep |= (1u << _h);
                       }
                     }
@@ -1313,14 +1314,15 @@ jobs:
                 }
               }
               cache_.restore(s1);
-              if (ftime && hdst == 0xFF) {
+              if (hdst == 0xFF) {
+                const bool _no_dyn_cost = (ftime || const_cost);
                 u32 _keep = 0u;
                 const u32 _phd = load ? pinned_host(rd) : 0xFFu;
                 for (u32 _s = 0; _s < RegCache::NSLOT; ++_s) {
                   const u32 _h = RegCache::HOST[_s], _g = s1.slots[_s].guest;
                   if (_g != RegCache::NONE && _g == s0.slots[_s].guest && !(load && (_g == rd || _h == _phd))) {
-                    if ((_h >= 4u && _h <= 11u && _h != SCRATCH1 && _h != SCRATCH2 && _h != SCRATCH3) || _h == SCRATCH4) _keep |= (1u << _h);
-                    else if (!load) {
+                    if ((_h >= 4u && _h <= 11u && _h != SCRATCH1 && _h != SCRATCH2 && _h != SCRATCH3 && (_no_dyn_cost || _h != SCRATCH4)) || (_no_dyn_cost && _h == SCRATCH4)) _keep |= (1u << _h);
+                    else if (!load && _no_dyn_cost) {
                       if ((_h == SCRATCH1 && a == 1) || (_h == SCRATCH2 && data == 2) || (_h == SCRATCH3 && !(a == 2 && data == 1))) _keep |= (1u << _h);
                     }
                   }
@@ -1690,7 +1692,12 @@ jobs:
             addr &= ~3u;
             const u32 rgn = addr >> 24;
             if (__builtin_expect(rgn == 0x04u, 1)) {
-              if (cpu->which == Cpu::ARM9 && (addr - 0x04000400u) < 0x1CCu && !mem::Bus::watch_active()) ++g_leap_diag_io_fast;
+              if (cpu->which == Cpu::ARM9 && (addr - 0x04000400u) < 0x1CCu && !mem::Bus::watch_active()) {
+                ++g_leap_diag_io_fast;
+                cpu->nds->io.cart_poll_reset();
+                cpu->nds->gpu3d.gx_port_write(addr, v);
+                return;
+              }
               cpu->nds->bus.io_write(cpu->which, addr, 32, v);
               if (__builtin_expect(cpu->halted, 0)) cpu->hot.alerts |= ALERT_HALTED;
               return;
@@ -1761,6 +1768,14 @@ jobs:
               bool(re.search(rf"\bcart\.{fld}\b", ioc_raw))
               for fld in ("romctrl", "event_armed", "next_word_at", "transfer_pos", "transfer_len")
           )
+          has_dma_read_3  = bool(re.search(r"\bnds_\.dma\.read\s*\(\s*\w+\s*,\s*\w+\s*,\s*\w+\s*\)", ioc_raw))
+          has_dma_write_4 = bool(re.search(r"\bnds_\.dma\.write\s*\(\s*\w+\s*,\s*\w+\s*,\s*\w+\s*,\s*\w+\s*\)", ioc_raw))
+          has_gpu_read_2  = bool(re.search(r"\bnds_\.gpu\.read\s*\(\s*\w+\s*,\s*\w+\s*\)", ioc_raw))
+          has_gpu_write_3 = bool(re.search(r"\bnds_\.gpu\.write\s*\(\s*\w+\s*,\s*\w+\s*,\s*\w+\s*\)", ioc_raw))
+          has_cpuio_ime   = bool(re.search(r"\bcpu_io\[[^\]]+\]\.ime\b", ioc_raw))
+          has_cpuio_ie    = bool(re.search(r"\bcpu_io\[[^\]]+\]\.ie\b", ioc_raw))
+          m_cpuio_if      = re.search(r"\bcpu_io\[[^\]]+\]\.(ifl|if_|irq_flags)\b", ioc_raw)
+          cpuio_if_fld    = m_cpuio_if.group(1) if m_cpuio_if else None
           cart_pre_settle = ""
           if has_cart_settle:
               cart_pre_settle = (
@@ -1879,6 +1894,11 @@ jobs:
                   f"if (_raddr == 0x040002A8u) {{ ++g_leap_diag_io_fast; return static_cast<u32>(math.{rrf}); }} "
                   f"if (_raddr == 0x040002ACu) {{ ++g_leap_diag_io_fast; return static_cast<u32>(static_cast<u64>(math.{rrf}) >> 32); }} }} }}\n              "
               )
+          ime_fast_r = (f"if (_raddr == 0x04000208u && ({wa} == 16u || {wa} == 32u || {wa} == 8u)) {{ ++g_leap_diag_io_fast; return cpu_io[_ci].ime ? 1u : 0u; }}\n              " if has_cpuio_ime else "")
+          ie_fast_r  = (f"if (_raddr == 0x04000210u && {wa} == 32u) {{ ++g_leap_diag_io_fast; return cpu_io[_ci].ie; }}\n              " if has_cpuio_ie else "")
+          if_fast_r  = (f"if (_raddr == 0x04000214u && {wa} == 32u) {{ ++g_leap_diag_io_fast; return cpu_io[_ci].{cpuio_if_fld}; }}\n              " if cpuio_if_fld else "")
+          dma_fast_r = (f"if ((_raddr - 0x040000B0u) < 0x30u) {{ ++g_leap_diag_io_fast; return nds_.dma.read(_rca, _raddr, {wa}); }}\n              " if has_dma_read_3 else "")
+          gpu_fast_r = (f"if (_rca == Cpu::ARM9 && (((_raddr < 0x0400006Cu) && _raddr != 0x04000004u && _raddr != 0x04000006u && _raddr != 0x04000060u) || ((_raddr - 0x04001000u) < 0x6Cu))) {{ ++g_leap_diag_io_fast; return nds_.gpu.read(_raddr, {wa}); }}\n              " if has_gpu_read_2 else "")
           io_read_wrap = f"""u32 Io::read(Cpu {ca}, u32 {aa}, u32 {wa}) {{
             const Cpu _rca = {ca};
             const u32 _raddr = {aa};
@@ -1889,9 +1909,22 @@ jobs:
                 const u16 _ds = leap_note_dispstat_read(nds_, nds_.gpu.line(), dispstat[_ci]);
                 return ({wa} == 32u) ? (u32(_ds) | (u32(vcount) << 16)) : ({wa} == 8u) ? (_ds & 0xFFu) : _ds;
               }}
-              if (_raddr == 0x04000006u && {wa} == 16u) {{ ++g_leap_diag_io_fast; return leap_note_vcount_read(nds_, vcount); }}
+              if (_raddr == 0x04000006u && ({wa} == 16u || {wa} == 8u)) {{
+                ++g_leap_diag_io_fast;
+                const u16 _vc = leap_note_vcount_read(nds_, vcount);
+                return ({wa} == 8u) ? (_vc & 0xFFu) : _vc;
+              }}
+              {ime_fast_r}{ie_fast_r}{if_fast_r}{dma_fast_r}{gpu_fast_r}if (_rca == Cpu::ARM9 && (_raddr - 0x04000600u) < 0xA4u) {{ ++g_leap_diag_io_fast; return nds_.gpu3d.read(_raddr, {wa}); }}
+              if (_rca == Cpu::ARM9 && _raddr == 0x04000060u && ({wa} == 16u || {wa} == 32u)) {{ ++g_leap_diag_io_fast; return nds_.gpu3d.read(_raddr, {wa}); }}
               if (_raddr == 0x04000130u && ({wa} == 16u || {wa} == 32u)) {{ ++g_leap_diag_io_fast; return ({wa} == 32u) ? (u32(keyinput) | (u32(keycnt[_ci]) << 16)) : u32(keyinput); }}
-              if (_raddr == 0x04000180u && {wa} == 16u) {{ ++g_leap_diag_io_fast; return static_cast<u16>((cpu_io[_ci].ipc_sync & 0x4F00u) | ((cpu_io[_ci ^ 1].ipc_sync >> 8) & 0x000Fu)); }}
+              if (_raddr == 0x04000132u && {wa} == 16u) {{ ++g_leap_diag_io_fast; return u32(keycnt[_ci]); }}
+              if (_rca == Cpu::ARM7 && _raddr == 0x04000136u && ({wa} == 16u || {wa} == 8u)) {{ ++g_leap_diag_io_fast; return ({wa} == 8u) ? (u32(extkeyin) & 0xFFu) : u32(extkeyin); }}
+              if (_rca == Cpu::ARM7 && _raddr == 0x040001C0u && {wa} == 16u) {{ ++g_leap_diag_io_fast; return spicnt_read(); }}
+              if (_raddr == 0x04000180u && ({wa} == 16u || {wa} == 8u)) {{
+                ++g_leap_diag_io_fast;
+                const u16 _sy = static_cast<u16>((cpu_io[_ci].ipc_sync & 0x4F00u) | ((cpu_io[_ci ^ 1].ipc_sync >> 8) & 0x000Fu));
+                return ({wa} == 8u) ? (_sy & 0xFFu) : _sy;
+              }}
               if (_raddr == 0x04000184u && {wa} == 16u) {{
                 ++g_leap_diag_io_fast;
                 const auto& _me = cpu_io[_ci]; const auto& _ot = cpu_io[_ci ^ 1];
@@ -1904,7 +1937,6 @@ jobs:
                 return _fv;
               }}
               if (((_raddr - 0x04000100u) <= 0xCu) && ((_raddr & 3u) == 0u) && {wa} == 16u) {{ ++g_leap_diag_io_fast; return timer_value(_rca, static_cast<int>((_raddr - 0x04000100u) >> 2)); }}
-              if (_rca == Cpu::ARM9 && (_raddr == 0x04000600u || _raddr == 0x04000602u) && ({wa} == 16u || {wa} == 32u)) {{ ++g_leap_diag_io_fast; return nds_.gpu3d.read(_raddr, {wa}); }}
               if (_rca == Cpu::ARM9 && _raddr == 0x04000304u && ({wa} == 16u || {wa} == 32u)) {{ ++g_leap_diag_io_fast; return powcnt1; }}
               {div_res_fast_cpp}if (_rca == Cpu::ARM9 && _raddr == 0x040002B4u && {wa} == 32u) {{
                 if (math.sqrt_pending) {{
@@ -1959,8 +1991,28 @@ jobs:
           m_iow = re.search(r"\bvoid\s+Io::write\s*\(\s*Cpu\s+(\w+)\s*,\s*u32\s+(\w+)\s*,\s*u32\s+(\w+)\s*,\s*u32\s+(\w+)\s*\)\s*\{", iot)
           assert m_iow
           wc_cpu, wc_addr, wc_w, wc_val = m_iow.group(1), m_iow.group(2), m_iow.group(3), m_iow.group(4)
+          dma_fast_w = (
+              f"if (!nds_.dsi && ({wc_addr} - 0x040000B0u) < 0x30u) {{ "
+              f"++g_leap_diag_io_fast; "
+              f"nds_.dma.write({wc_cpu}, {wc_addr}, {wc_w}, {wc_val}); "
+              f"if (__builtin_expect(g_leap_pending_inline_dma != nullptr, 0)) nds_.sched.leap_flush_inline_dma(); "
+              f"return; }}\n            "
+              if has_dma_write_4 else ""
+          )
+          gpu2d_fast_w = (
+              f"if (!nds_.dsi && ((({wc_addr} - 0x04000008u) < 0x50u) || (({wc_addr} - 0x04001008u) < 0x50u))) {{ "
+              f"++g_leap_diag_io_fast; nds_.gpu.write({wc_addr}, {wc_w}, {wc_val}); return; }}\n              "
+              if has_gpu_write_3 else ""
+          )
+          ime_fast_w = (
+              f"if (!nds_.dsi && {wc_addr} == 0x04000208u) {{ "
+              f"const int _wci = ({wc_cpu} == Cpu::ARM9) ? 0 : 1; "
+              f"if (({wc_val} & 1u) == 0u && !static_cast<bool>(cpu_io[_wci].ime)) {{ ++g_leap_diag_io_fast; return; }} "
+              f"++g_leap_diag_io_fast; write_inner({wc_cpu}, {wc_addr}, {wc_w}, {wc_val}); return; }}\n            "
+              if has_cpuio_ime else ""
+          )
           io_write_wrap = f"""void Io::write(Cpu {wc_cpu}, u32 {wc_addr}, u32 {wc_w}, u32 {wc_val}) {{
-            if ({wc_cpu} == Cpu::ARM9) {{
+            {ime_fast_w}if ({wc_cpu} == Cpu::ARM9) {{
               if ({wc_addr} >= 0x040000B4u && {wc_addr} < 0x040000E0u)
                 leap_track_arm9_hdma({wc_addr}, {wc_w}, {wc_val});
               else if (nds_.frame_count > 12u) {{
@@ -1980,15 +2032,17 @@ jobs:
                 }}
               }}
               if (!nds_.dsi && {wc_w} == 32u && {wc_addr} >= 0x04000400u && {wc_addr} < 0x040005CCu) {{
+                ++g_leap_diag_io_fast;
                 nds_.gpu3d.gx_port_write({wc_addr}, {wc_val});
                 return;
               }}
-              if (!nds_.dsi && {wc_addr} >= 0x04000280u && {wc_addr} < 0x040002C0u) {{
+              {gpu2d_fast_w}if (!nds_.dsi && {wc_addr} >= 0x04000280u && {wc_addr} < 0x040002C0u) {{
                 ++g_leap_diag_io_fast;
                 write_inner({wc_cpu}, {wc_addr}, {wc_w}, {wc_val});
                 return;
               }}
             }}
+            {dma_fast_w}
             struct _LeapIoDmaScope {{
               ds::NDS& nds;
               ~_LeapIoDmaScope() {{ if (__builtin_expect(g_leap_pending_inline_dma != nullptr, 0)) nds.sched.leap_flush_inline_dma(); }}
@@ -2348,6 +2402,63 @@ jobs:
             }
             else if (c.start_mode == MODE9_CART || c.start_mode == MODE7_CART) { if (nds_.io.cart_drq()) start(c); }
             else if (c.start_mode == MODE9_GXFIFO) {
+              if (!nds_.dsi && g_leap_inline_dma && cpu == Cpu::ARM9 && !c.running && !nds_.sched.in_dma() &&
+                  (v & 0x06000000u) == 0x04000000u && c.src_inc == 1 && c.dst_inc == 0 &&
+                  (c.dst & ~3u) == 0x04000400u && !mem::Bus::watch_active()) {
+                CpuContext& _cpu = nds_.cpu(Cpu::ARM9);
+                if (nds_.sched.running() == &_cpu && _cpu.hot.cycle_budget > 16) {
+                  const u32 _raw   = v & 0x001FFFFFu;
+                  const u32 _units = _raw ? _raw : 0x00200000u;
+                  const u32 _bytes = _units << 2u;
+                  const u32 _s     = c.src & ~3u;
+                  if ((_s >> 24) == 0x02u && _units > 0u && _units <= 16384u && nds_.gpu3d.leap_can_bulk_gxfifo()) {
+                    const mem::PageTable& _spt_gx = nds_.cpu(Cpu::ARM7).page_table;
+                    bool _src_ok = true;
+                    for (u32 _pg = (_s & ~2047u), _pe = ((_s + _bytes - 1u) & ~2047u); ; _pg += 2048u) {
+                      if (!_spt_gx.read_ptr(_pg)) { _src_ok = false; break; }
+                      if (_pg == _pe) break;
+                    }
+                    if (_src_ok) {
+                      const u32 _al0 = _cpu.hot.alerts;
+                      const bool _iq0 = _cpu.hot.irq_pending && !(_cpu.hot.cpsr & 0x80u);
+                      c.cnt = v & ~0x80000000u;
+                      u32 _done = 0u, _cs = _s;
+                      while (_done < _units) {
+                        const u32 _pg_words = (2048u - (_cs & 2047u)) >> 2u;
+                        const u32 _want_w   = std::min(_units - _done, _pg_words);
+                        const u32* _wp      = reinterpret_cast<const u32*>(_spt_gx.read_ptr(_cs));
+                        const u32 _pushed   = nds_.gpu3d.leap_bulk_gxfifo(_wp, _want_w);
+                        _done += _pushed;
+                        _cs   += (_pushed << 2u);
+                        if (_pushed < _want_w) break;
+                      }
+                      if (_done > 0u) {
+                        g_leap_diag_io_fast += _done;
+                        const u32 _bus_cyc = 2u + (_done << 1u);
+                        const s32 _m_cost = std::max<s32>(2, static_cast<s32>((static_cast<u64>(_bus_cyc) * g_leap_clk9_mul + 31u) >> 5));
+                        _cpu.hot.cycle_budget -= std::min<s32>(_cpu.hot.cycle_budget - 8, _m_cost);
+                      }
+                      if (_done >= _units) {
+                        c.cur_src = _s + _bytes;
+                        c.in_progress = false;
+                        update_cart_armed();
+                        if (v & 0x40000000u) nds_.io.request_irq(Cpu::ARM9, io::IRQ_DMA0 + static_cast<u32>(n));
+                        const bool _iq1 = _cpu.hot.irq_pending && !(_cpu.hot.cpsr & 0x80u);
+                        if (_cpu.hot.cycle_budget > 0) {
+                          if (_cpu.hot.alerts != _al0) { _cpu.preempt_residual += _cpu.hot.cycle_budget; _cpu.hot.cycle_budget = 0; }
+                          else if (!_iq0 && _iq1 && _cpu.hot.cycle_budget > 64) { _cpu.preempt_residual += (_cpu.hot.cycle_budget - 64); _cpu.hot.cycle_budget = 64; }
+                        }
+                        ++g_leap_diag_gx_dma;
+                        return;
+                      }
+                      const u32 _rem_u = _units - _done;
+                      c.src = c.cur_src = _cs;
+                      c.cnt = (v & ~0x001FFFFFu) | (_rem_u & 0x001FFFFFu);
+                      update_cart_armed();
+                    }
+                  }
+                }
+              }
               nds_.gpu3d.check_fifo_dma();
             }
           """
@@ -2437,6 +2548,7 @@ jobs:
               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_last_r3d_pow15;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_pow_flips_after_214;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_d3d_1scr_active;\n'
+              'extern "C" __attribute__((visibility("hidden"))) bool g_leap_d3d_skip_geom;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_cull_hidden_3d;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_coalesce_hblank;\n'
               'extern "C" __attribute__((visibility("hidden"))) bool g_leap_skip_hb_irq;\n'
@@ -2519,7 +2631,7 @@ jobs:
           ohb_lines = sorted(set(int(x) for x in re.findall(r"\bline_\s*(?:==|!=|<=|>=|<|>)\s*(\d+)", ohb_b) if 193 <= int(x) <= 260))
           excl_vb = "".join(f" && line_ != {ln}u" for ln in sorted(set([214, 215] + ohb_lines)))
           no_hdma = "(g_leap_hb_dma_crit_mask == 0u)"
-          pure_2d_skp = "(!leap_has_capture_or_d3d())"
+          pure_2d_skp = "(!leap_has_capture_or_d3d() || (g_leap_d3d_skip_geom && !capture_render_))"
           skp_vis = f"(skip_frame_ && !lazy_enabled_ && !run_fifo_ && {no_hdma} && (g_leap_hb_poll_guard == 0u || {pure_2d_skp}))"
           no_hb_irq = "(((nds_.io.dispstat[0] | nds_.io.dispstat[1]) & 0x10u) == 0u)"
           hb_stride = f"({pure_2d_skp} ? ((line_ & 31u) != 0u) : ((line_ & 15u) != 0u))"
@@ -2827,13 +2939,22 @@ jobs:
           # 7. Gpu3D: Full-Frame Dual-3D Skipped-Scene Fast-Drain + Single-3D A3D Cull + Fog/AA Strip:
           #    Why: Skips vertex transform, lighting, clipping & sorting on 50% of Dual-3D VBlanks (15-24 swaps/s) while keeping matrix state exact.
           g3dh_path = "dsperate_src/src/core/gpu/gpu3d.h"
-          g3dh_raw = 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_3d_fifo_words;\nextern "C" __attribute__((visibility("hidden"))) unsigned g_leap_3d_active_frame;\n' + open(g3dh_path, "r", encoding="utf-8").read()
+          g3dh_raw = (
+              'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_3d_fifo_words;\n'
+              'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_3d_active_frame;\n'
+              'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_gx_pkt_skip;\n'
+              'extern "C" __attribute__((visibility("hidden"))) bool g_leap_gx_drop_direct_ports;\n'
+          ) + open(g3dh_path, "r", encoding="utf-8").read()
           g3dh_new, n_gxpw = re.subn(
               r"(void\s+gx_port_write\s*\(\s*u32\s+addr\s*,\s*u32\s+value\s*\)\s*\{[^}]*?if\s*\(\s*!geometry_on_\s*\)\s*return\s*;)",
-              r"\1\n    ++g_leap_3d_fifo_words; g_leap_3d_active_frame = 1u;",
+              r"\1\n    ++g_leap_3d_fifo_words; g_leap_3d_active_frame = 1u;\n    if (__builtin_expect(g_leap_gx_drop_direct_ports, 0) && cmd_n_ == 0u && ((addr >= 0x04000480u && addr <= 0x040004D3u) || (addr >= 0x04000500u && addr <= 0x04000507u))) { ++g_leap_diag_gx_pkt_skip; return; }",
               g3dh_raw, count=1
           )
           assert n_gxpw == 1
+          m_gxpw_fn = re.search(r"\bvoid\s+gx_port_write\s*\(\s*u32\s+addr\s*,\s*u32\s+value\s*\)\s*\{", g3dh_new)
+          assert m_gxpw_fn
+          _, gxpw_end = span_block(g3dh_new, m_gxpw_fn.end())
+          g3dh_new = g3dh_new[:gxpw_end + 1] + "\n  bool leap_can_bulk_gxfifo() const noexcept;\n  u32 leap_bulk_gxfifo(const u32* words, u32 count);" + g3dh_new[gxpw_end + 1:]
           open(g3dh_path, "w", encoding="utf-8").write(g3dh_new)
           g3d_path = "dsperate_src/src/core/gpu/gpu3d.cpp"
           g3d_raw = open(g3d_path, "r", encoding="utf-8").read()
@@ -2877,20 +2998,26 @@ jobs:
             ~LeapGxTimer() { if (--g_gx_tmr_depth == 0u && __builtin_expect(t0 != 0, 0)) g_leap_diag_gx_us += (leap_gx_now_us() - t0); }
           };
           }
+          extern "C" { LEAP_HIDDEN bool g_leap_gx_drop_direct_ports = false; }
           static inline bool leap_d3d_fast_drain_now() {
             return g_d3d_fast_drain || (g_leap_d3d_skip_geom && g_leap_skip_3d_geom && g_gx_mtx_read_guard == 0u && g_leap_d3d_room_warmup == 0u);
+          }
+          extern "C" LEAP_HIDDEN void leap_sync_gx_drop_direct_flag(bool d3d_active) {
+            g_leap_gx_drop_direct_ports = d3d_active
+                ? (g_leap_d3d_skip_geom && g_leap_skip_3d_geom && g_gx_mtx_read_guard == 0u && g_leap_d3d_room_warmup == 0u)
+                : g_drop_cur_scene;
           }
           extern "C" LEAP_HIDDEN void leap_3d_reset_state() {
             g_drop_cur_scene = false; g_d3d_fast_drain = false; g_cull_rem = 0u; g_prev_vb_swaps = 0u;
             g_noswap_vblanks = 100u; g_sub60_streak = 0u; g_sync_skips = 0u; g_gx_mtx_read_guard = 0u;
-            g_leap_last_swap_culled = false; g_leap_d3d_room_warmup = 0u;
+            g_leap_last_swap_culled = false; g_leap_d3d_room_warmup = 0u; g_leap_gx_drop_direct_ports = false;
           }
           '''
           g3d_txt = g3d_decls + g3d_raw
           m_g3dr = re.search(r"\bu32\s+Gpu3D::read\s*\(\s*u32\s+(\w+)\s*,\s*u32\s+\w+\s*\)\s*\{", g3d_txt)
           assert m_g3dr
           r_ga = m_g3dr.group(1)
-          g3d_txt = g3d_txt[:m_g3dr.end()] + f"\n  if ({r_ga} == 0x04000604u || ({r_ga} >= 0x04000620u && {r_ga} < 0x040006A4u)) g_gx_mtx_read_guard = 8u;\n" + g3d_txt[m_g3dr.end():]
+          g3d_txt = g3d_txt[:m_g3dr.end()] + f"\n  if ({r_ga} == 0x04000604u || ({r_ga} >= 0x04000620u && {r_ga} < 0x040006A4u)) {{ g_gx_mtx_read_guard = 8u; g_leap_gx_drop_direct_ports = false; }}\n" + g3d_txt[m_g3dr.end():]
           m_g3dw = re.search(r"\bvoid\s+Gpu3D::write\s*\(\s*u32\s+(\w+)\s*,\s*u32\s+\w+\s*,\s*u32\s+(\w+)\s*\)\s*\{", g3d_txt)
           assert m_g3dw
           w_ga, w_gv = m_g3dw.group(1), m_g3dw.group(2)
@@ -2903,10 +3030,24 @@ jobs:
           m_exs = re.search(r"\bvoid\s+Gpu3D::exec_single\s*\(\s*u8\s+(\w+)\s*,\s*const\s+u32\*\s+\w+\s*\)\s*\{", g3d_txt)
           assert m_exs
           cmd_nm = m_exs.group(1)
-          g3d_txt = g3d_txt[:m_exs.end()] + f"\n  if ((g_drop_cur_scene && !nds_.gpu.leap_has_capture_or_d3d()) && (({cmd_nm} >= 0x20u && {cmd_nm} <= 0x34u) || {cmd_nm} == 0x40u || {cmd_nm} == 0x41u)) return;\n" + g3d_txt[m_exs.end():]
+          g3d_txt = g3d_txt[:m_exs.end()] + f"\n  if ((leap_d3d_fast_drain_now() || (g_drop_cur_scene && !nds_.gpu.leap_has_capture_or_d3d())) && (({cmd_nm} >= 0x20u && {cmd_nm} <= 0x34u) || {cmd_nm} == 0x40u || {cmd_nm} == 0x41u)) {{ ++g_leap_diag_gx_pkt_skip; return; }}\n" + g3d_txt[m_exs.end():]
           m_da = re.search(r"\bvoid\s+Gpu3D::drain_all\s*\(\s*\)\s*\{", g3d_txt)
           assert m_da
-          g3d_txt = g3d_txt[:m_da.end()] + "\n  if (cmd_n_ >= 16u) g_leap_3d_active_frame = 1u;\n  LeapGxTimer _lgx_da;\n" + g3d_txt[m_da.end():]
+          g3d_bulk_impl = '''bool Gpu3D::leap_can_bulk_gxfifo() const noexcept {
+            return geometry_on_ && cmd_n_ < 64u;
+          }
+          __attribute__((hot)) u32 Gpu3D::leap_bulk_gxfifo(const u32* words, u32 count) {
+            if (!geometry_on_ || cmd_n_ >= 120u || count == 0u) return 0u;
+            LeapGxTimer _lgx_blk;
+            u32 i = 0u;
+            for (; i < count; ++i) {
+              gx_port_write(0x04000400u, words[i]);
+              if (__builtin_expect(cmd_n_ >= 120u, 0)) { ++i; break; }
+            }
+            return i;
+          }
+          '''
+          g3d_txt = g3d_txt[:m_da.start()] + g3d_bulk_impl + g3d_txt[m_da.start():m_da.end()] + "\n  if (cmd_n_ >= 16u) g_leap_3d_active_frame = 1u;\n  LeapGxTimer _lgx_da;\n" + g3d_txt[m_da.end():]
           m_fin = re.search(r"\bvoid\s+Gpu3D::finalise_list\s*\(\s*\)\s*\{", g3d_txt)
           assert m_fin
           fin_guard = """
@@ -2939,6 +3080,7 @@ jobs:
                 if (dual_3d) {
                   g_leap_last_swap_culled = false;
                   g_drop_cur_scene = false;
+                  g_leap_gx_drop_direct_ports = false;
                   g_cull_rem = 0u;
                   return;
                 }
@@ -2952,6 +3094,7 @@ jobs:
                 else if (!g_leap_gov_in_3d || !g_leap_skip_3d_geom || eff_cull == 0u || g_noswap_vblanks > 10u) { g_drop_cur_scene = false; g_cull_rem = 0u; }
                 else if (!was_culled) { g_cull_rem = eff_cull; g_drop_cur_scene = (g_cull_rem > 0u); }
                 else { if (g_cull_rem > 0u) --g_cull_rem; g_drop_cur_scene = (g_cull_rem > 0u); }
+                g_leap_gx_drop_direct_ports = g_drop_cur_scene;
               }
             } _leap_fin_guard{this};
           """
@@ -2985,7 +3128,7 @@ jobs:
                   g_noswap_vblanks = 0u;
                 } else {
                   if (g_noswap_vblanks < 1000u) ++g_noswap_vblanks;
-                  if (g_noswap_vblanks > 10u) { g_drop_cur_scene = false; g_cull_rem = 0u; g_sub60_streak = 0u; }
+                  if (g_noswap_vblanks > 10u) { g_drop_cur_scene = false; g_leap_gx_drop_direct_ports = false; g_cull_rem = 0u; g_sub60_streak = 0u; }
                 }
                 const bool hidden_3d = g_leap_cull_hidden_3d && self->nds_.gpu.leap_can_cull_engine_a(self->nds_.io.powcnt1);
                 if (g_leap_sync_3d_skip && !hidden_3d && g_noswap_vblanks <= 10u) {
@@ -3007,6 +3150,7 @@ jobs:
           m_srt = re.search(r"\bvoid\s+Gpu3D::sort_list\s*\(\s*u32\s+(\w+)\s*,[^)]*\)\s*\{", g3d_txt)
           assert m_srt
           g3d_txt = g3d_txt[:m_srt.end()] + f"\n  if (g_drop_cur_scene && !nds_.gpu.leap_has_capture_or_d3d()) {{ render_count_[{m_srt.group(1)}] = 0; return; }}\n" + g3d_txt[m_srt.end():]
+
           for g3_hot in ["submit_vertex", "calculate_lighting", "clip_polygon", "exec_single"]:
               g3d_txt, _ = re.subn(rf"(\bvoid\s+Gpu3D::{g3_hot}\s*\()", rf"__attribute__((hot)) \1", g3d_txt, count=1)
           open(g3d_path, "w", encoding="utf-8").write(g3d_txt)
@@ -3195,6 +3339,20 @@ jobs:
               "\n  if (aa_) set_aa(false);"
               "\n  if (rendered_once_ && !nds_.gpu.leap_has_capture_or_d3d() && "
               "(g_leap_last_swap_culled || (g_leap_cull_hidden_3d && nds_.gpu.leap_can_cull_engine_a(nds_.io.powcnt1)))) return;"
+              "\n  {"
+              "\n    const unsigned _cur_p15_e = (nds_.io.powcnt1 >> 15) & 1u;"
+              "\n    g_leap_last_r3d_pow15 = _cur_p15_e;"
+              "\n    g_leap_r3d_check_line0 = true;"
+              "\n    if (__builtin_expect(g_leap_d3d_1scr_active, 1)) {"
+              "\n      const unsigned _eff_p15_e = _cur_p15_e ^ (g_leap_pow_flips_after_214 ? 1u : 0u);"
+              "\n      const int _tgt_fb_e = _eff_p15_e ? g_leap_top_fb_idx : g_leap_btm_fb_idx;"
+              "\n      if (_tgt_fb_e != g_leap_shown_fb_idx) {"
+              "\n        ++g_leap_gx_cull_count;"
+              "\n        rendered_once_ = true;"
+              "\n        return;"
+              "\n      }"
+              "\n    }"
+              "\n  }"
               "\n  const unsigned _fr3 = g_leap_diag_r3d_frames++;"
               "\n  g_r3d_sample_cur = g_leap_telemetry_on && ((_fr3 & 6u) < 2u);"
               "\n  if (g_r3d_sample_cur) ++g_leap_diag_prof_r3d_frames;"
@@ -3584,6 +3742,7 @@ jobs:
             uint32_t            clear_depth_24;
             uint32_t            y_skip_mode;
             bool                has_rear_plane_bmp;
+            bool                prof_sampled;
           };
           extern "C" LEAP_HIDDEN bool     g_leap_d3d_1scr_active;
           extern "C" LEAP_HIDDEN int      g_leap_top_fb_idx;
@@ -3692,21 +3851,7 @@ jobs:
                   epilogue_pos = ro_abs
           finish_stmt = "_vr5_hw_done = true;" if epilogue_pos is not None else "rendered_once_ = true; return;"
           vr5_hook_block = f"""
-            // === V57 Step-B: Nexell VR5 Offscreen Hardware 3D Rasterizer (Per-Quad Sub-Rect Atlas Crop + Un-Premul ClearAlpha0 + Subpixel FX/FY) ===
-            {{
-              const unsigned _cur_p15 = (nds_.io.powcnt1 >> 15) & 1u;
-              g_leap_last_r3d_pow15 = _cur_p15;
-              g_leap_r3d_check_line0 = true;
-              if (__builtin_expect(g_leap_d3d_1scr_active, 1)) {{
-                const unsigned _eff_p15 = _cur_p15 ^ (g_leap_pow_flips_after_214 ? 1u : 0u);
-                const int _tgt_fb = _eff_p15 ? g_leap_top_fb_idx : g_leap_btm_fb_idx;
-                if (_tgt_fb != g_leap_shown_fb_idx) {{
-                  ++g_leap_gx_cull_count;
-                  rendered_once_ = true;
-                  return;
-                }}
-              }}
-            }}
+            // === V59 Step-B: Nexell VR5 Offscreen Hardware 3D Rasterizer (2.5D Quad Sub-Crop + Direct 0x4000 Rear-Plane + Sample-Aligned Timer) ===
             bool _vr5_hw_done = false; (void)_vr5_hw_done;
             uint32_t* const _vr5_out_dst = leap_vr5_dst_ptr(out_dst_);
             if (_vr5_out_dst != nullptr && leap_vr5_3d_WantHw()) {{
@@ -3939,8 +4084,19 @@ jobs:
                     _min_tr -= 8; _max_tr -= 8;
                   }}
 
-                  // V57 Per-Quad Sub-Rectangle Atlas Crop: isolate exact [tx0..tx1) x [ty0..ty1) cell into its own POT GL texture
-                  if (_ws == 0u && _wt == 0u && !(_nv_cap == 3u && TextureCache::leap_vr5_live_slots() >= 384u)) {{
+                  // V59 2.5D Axis-Aligned Sprite Quad Sub-Rect Crop:
+                  // Isolates [tx0..tx1) x [ty0..ty1) cells for flat-W axis-aligned 2.5D sprite/UI quads (Peppa Pig)
+                  // while keeping 3D triangles & perspective/non-rect meshes (Garfield 700-poly scenes) batched on shared atlases!
+                  const bool _flat_quad_w = (_nv_cap == 4u) && (_min_w <= 0 || _max_w <= _min_w || ((_max_w - _min_w) * 8LL <= _max_w));
+                  bool _uv_rect_quad = _flat_quad_w;
+                  if (_uv_rect_quad) {{
+                    for (u32 _qi = 0; _qi < 4u; ++_qi) {{
+                      const bool _s_corner = (_sr4[_qi] - _min_sr <= 8) || (_max_sr - _sr4[_qi] <= 8);
+                      const bool _t_corner = (_tr4[_qi] - _min_tr <= 8) || (_max_tr - _tr4[_qi] <= 8);
+                      if (!_s_corner || !_t_corner) {{ _uv_rect_quad = false; break; }}
+                    }}
+                  }}
+                  if (_ws == 0u && _wt == 0u && _uv_rect_quad) {{
                     const int32_t _tx0 = std::clamp<int32_t>(_min_sr >> 4, 0, _tw_px - 1);
                     const int32_t _tx1 = std::clamp<int32_t>((_max_sr + 15) >> 4, _tx0 + 1, _tw_px);
                     const int32_t _ty0 = std::clamp<int32_t>(_min_tr >> 4, 0, _th_px - 1);
@@ -4120,6 +4276,7 @@ jobs:
               _sdesc.clear_depth_24     = _cd24;
               _sdesc.y_skip_mode        = g_leap_3d_y_mode;
               _sdesc.has_rear_plane_bmp = _rear_bmp;
+              _sdesc.prof_sampled       = g_r3d_sample_cur;
               if (leap_vr5_3d_RenderScene(&_sdesc, _vr5_out_dst)) {{
                 for (u32 _ly = 0; _ly < 192u; ++_ly) line_touched_[_ly] = true;
                 {finish_stmt}
@@ -4450,6 +4607,7 @@ jobs:
           LEAP_HIDDEN unsigned long long g_leap_diag_r3d_us          = 0;
           LEAP_HIDDEN unsigned long long g_leap_diag_2d_us           = 0;
           LEAP_HIDDEN void leap_3d_reset_state();
+          LEAP_HIDDEN void leap_sync_gx_drop_direct_flag(bool d3d_active);
           LEAP_HIDDEN void leap_sched_reset_diag();
           LEAP_HIDDEN void leap_smc_bump_gen();
           }
@@ -4478,6 +4636,7 @@ jobs:
             uint32_t            clear_depth_24;
             uint32_t            y_skip_mode;
             bool                has_rear_plane_bmp;
+            bool                prof_sampled;
           };
           namespace {
           constexpr unsigned DS_W = ds::SCREEN_W, DS_H = ds::SCREEN_H, OUT_W = 320, OUT_H = 240;
@@ -4506,7 +4665,7 @@ jobs:
           uint32_t gov_3d_hot = 0, gov_2d_calm = 0;
           unsigned auto_3d_mul32  = 9u;  // 9/32  = 28.125% ("28%") V20 default single-3D ARM9 clock
           unsigned auto_d3d_mul32 = 33u; // 33u = smart auto_light (56%/72% when <=16 polys & 0 slip, instant 100% lock on >16 polys or any VBlank slip)
-          Arm9Timing d3d_auto_timing = Arm9Timing::Fast;
+          Arm9Timing d3d_auto_timing = Arm9Timing::Turbo;
           Arm9Timing manual_timing = Arm9Timing::SuperTurbo;
           Arm9Timing active_timing = Arm9Timing::SuperTurbo;
           bool timing_inited = false;
@@ -5125,6 +5284,7 @@ jobs:
             uint32_t              pending_rb_yskip     = 0u;
             uint32_t              pending_rb_clear6665 = 0u;
             bool                  pending_rb_rear_bmp  = false;
+            bool                  pending_rb_sampled   = false;
             uint64_t              pending_rb_submit_us = 0ULL;
             pthread_mutex_t       del_mtx = PTHREAD_MUTEX_INITIALIZER;
             std::vector<unsigned> pending_del_handles;
@@ -5997,8 +6157,10 @@ jobs:
               const uint32_t ysk  = pending_rb_yskip;
               const uint32_t cc65 = pending_rb_clear6665;
               const bool     rbmp = pending_rb_rear_bmp;
+              const bool     psmp = pending_rb_sampled;
               pending_rb_dst = nullptr;
               pending_rb_rear_bmp = false;
+              pending_rb_sampled  = false;
               const uint64_t tf0 = now_us();
               if (p_glFinish) p_glFinish();
               if (p_glGetError) {
@@ -6010,7 +6172,7 @@ jobs:
               const uint64_t tf2 = now_us();
               t_vr5_gpu_us += (tf1 - tf0);
               t_vr5_rb_us  += (tf2 - tf1);
-              if (__builtin_expect(g_leap_prof_sample, 0)) {
+              if (__builtin_expect(psmp, 0)) {
                 g_leap_diag_r3d_us += (tf2 - tf0);
               }
             }
@@ -6730,14 +6892,22 @@ jobs:
                         uint32_t* d2 = d0 + 512u;
                         uint32_t* d3 = d0 + 768u;
                         if (fast_abgr32) {
-                          d0[0] = blend_abgr32_over_rear_ds6665(w[0],  d0[0]); d0[1] = blend_abgr32_over_rear_ds6665(w[1],  d0[1]);
-                          d0[2] = blend_abgr32_over_rear_ds6665(w[4],  d0[2]); d0[3] = blend_abgr32_over_rear_ds6665(w[5],  d0[3]);
-                          d1[0] = blend_abgr32_over_rear_ds6665(w[2],  d1[0]); d1[1] = blend_abgr32_over_rear_ds6665(w[3],  d1[1]);
-                          d1[2] = blend_abgr32_over_rear_ds6665(w[6],  d1[2]); d1[3] = blend_abgr32_over_rear_ds6665(w[7],  d1[3]);
-                          d2[0] = blend_abgr32_over_rear_ds6665(w[8],  d2[0]); d2[1] = blend_abgr32_over_rear_ds6665(w[9],  d2[1]);
-                          d2[2] = blend_abgr32_over_rear_ds6665(w[12], d2[2]); d2[3] = blend_abgr32_over_rear_ds6665(w[13], d2[3]);
-                          d3[0] = blend_abgr32_over_rear_ds6665(w[10], d3[0]); d3[1] = blend_abgr32_over_rear_ds6665(w[11], d3[1]);
-                          d3[2] = blend_abgr32_over_rear_ds6665(w[14], d3[2]); d3[3] = blend_abgr32_over_rear_ds6665(w[15], d3[3]);
+                          if (((w[0] | w[1] | w[4] | w[5]) >> 24) != 0u) {
+                            d0[0] = blend_abgr32_over_rear_ds6665(w[0],  d0[0]); d0[1] = blend_abgr32_over_rear_ds6665(w[1],  d0[1]);
+                            d0[2] = blend_abgr32_over_rear_ds6665(w[4],  d0[2]); d0[3] = blend_abgr32_over_rear_ds6665(w[5],  d0[3]);
+                          }
+                          if (((w[2] | w[3] | w[6] | w[7]) >> 24) != 0u) {
+                            d1[0] = blend_abgr32_over_rear_ds6665(w[2],  d1[0]); d1[1] = blend_abgr32_over_rear_ds6665(w[3],  d1[1]);
+                            d1[2] = blend_abgr32_over_rear_ds6665(w[6],  d1[2]); d1[3] = blend_abgr32_over_rear_ds6665(w[7],  d1[3]);
+                          }
+                          if (((w[8] | w[9] | w[12] | w[13]) >> 24) != 0u) {
+                            d2[0] = blend_abgr32_over_rear_ds6665(w[8],  d2[0]); d2[1] = blend_abgr32_over_rear_ds6665(w[9],  d2[1]);
+                            d2[2] = blend_abgr32_over_rear_ds6665(w[12], d2[2]); d2[3] = blend_abgr32_over_rear_ds6665(w[13], d2[3]);
+                          }
+                          if (((w[10] | w[11] | w[14] | w[15]) >> 24) != 0u) {
+                            d3[0] = blend_abgr32_over_rear_ds6665(w[10], d3[0]); d3[1] = blend_abgr32_over_rear_ds6665(w[11], d3[1]);
+                            d3[2] = blend_abgr32_over_rear_ds6665(w[14], d3[2]); d3[3] = blend_abgr32_over_rear_ds6665(w[15], d3[3]);
+                          }
                         } else {
                           d0[0] = blend_generic_over_rear_ds6665(w[0],  d0[0]); d0[1] = blend_generic_over_rear_ds6665(w[1],  d0[1]);
                           d0[2] = blend_generic_over_rear_ds6665(w[4],  d0[2]); d0[3] = blend_generic_over_rear_ds6665(w[5],  d0[3]);
@@ -7014,6 +7184,7 @@ jobs:
               pending_rb_yskip     = desc->y_skip_mode;
               pending_rb_clear6665 = desc->clear_color_6665;
               pending_rb_rear_bmp  = desc->has_rear_plane_bmp;
+              pending_rb_sampled   = desc->prof_sampled;
               pending_rb_submit_us = t2;
               t_vr5_vb_us  += (t1 - t0);
               t_vr5_gpu_us += (t2 - t1);
@@ -7137,7 +7308,7 @@ jobs:
               {"dsperate_leap_cart_burst", "LeapsterGS 128-Word Card Sector Burst; enabled|disabled"},
               {"dsperate_leap_spu_rate", "LeapsterGS SPU Mixer Rate; 16kHz (2x fast)|32kHz (exact)|8kHz (4x ultra)"},
               {"dsperate_leap_3d_res42", "LeapsterGS 3D Vertical Resolution; 192p (full)|144p (3/4-Y sharp)|128p (2/3-Y)|96p (1/2-Y fast)"},
-              {"dsperate_leap_d3d_tm44", "LeapsterGS Auto-Gov Dual-3D Timing; fast|turbo|super_turbo"},
+              {"dsperate_leap_d3d_tm59", "LeapsterGS Auto-Gov Dual-3D Timing; turbo|fast|super_turbo"},
               {"dsperate_leap_d3d_clk582", "LeapsterGS Auto-Gov Dual-3D ARM9 Clock; auto_light (56% menu / 100% 3D)|100%|88%|75%|69%|62%|56%|50%|47%"},
               {"dsperate_leap_3d_fx38", "LeapsterGS 3D Fog & Edge-Marking; disabled|enabled"},
               {"dsperate_leap_3d_clk41", "LeapsterGS Auto-Gov 3D ARM9 Clock; 28%|25%|31%|22%|38%|44%|50%|19%"},
@@ -7202,8 +7373,8 @@ jobs:
             const std::string ry = opt("dsperate_leap_3d_res42");
             g_leap_3d_y_mode       = (ry == "144p (3/4-Y sharp)") ? 1u : (ry == "128p (2/3-Y)") ? 2u : (ry == "96p (1/2-Y fast)") ? 3u : 0u;
             g_leap_allow_3d_fx     = (opt("dsperate_leap_3d_fx38") == "enabled");
-            const std::string dtm  = opt("dsperate_leap_d3d_tm44");
-            d3d_auto_timing        = (dtm == "super_turbo") ? Arm9Timing::SuperTurbo : (dtm == "turbo") ? Arm9Timing::Turbo : Arm9Timing::Fast;
+            const std::string dtm  = opt("dsperate_leap_d3d_tm59");
+            d3d_auto_timing        = (dtm == "super_turbo") ? Arm9Timing::SuperTurbo : (dtm == "fast") ? Arm9Timing::Fast : Arm9Timing::Turbo;
             auto_3d_mul32          = parse_mul32(opt("dsperate_leap_3d_clk41"), 9u);
             const std::string dc582 = opt("dsperate_leap_d3d_clk582");
             auto_d3d_mul32         = (dc582.empty() || dc582.rfind("auto_light", 0) == 0) ? 33u : parse_mul32(dc582, 32u);
@@ -7310,7 +7481,7 @@ jobs:
             if (!telemetry_on || tfp) return;
             tfp = std::fopen("/tmp/dsperate_telemetry.log", "w");
             if (tfp) {
-              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 58.2 (VR5 Rear-Plane Bitmap 0x4000 + Smart Light-Scene D3D Clock + All-Build Hidden Cull + 146ms VR5 Init + 6.5MB JIT) ===\n", tfp);
+              std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59 (D3D Turbo Default + Sync GXFIFO Bulk DMA & Early-Drop + 2.5D Quad Sub-Crop Guard + Safe Fast-IO + D3D 25% ARM7) ===\n", tfp);
               std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:vb:gp:rb|p:d) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n", tfp);
               std::fflush(tfp);
             }
@@ -7395,7 +7566,7 @@ jobs:
           RETRO_API void retro_get_system_info(retro_system_info* info) {
             std::memset(info, 0, sizeof *info);
             info->library_name = "DSperate";
-            info->library_version = "v4.2.0-leapstergs-unified-v58.2-vr5-native-3d";
+            info->library_version = "v4.2.0-leapstergs-unified-v59-vr5-native-3d";
             info->valid_extensions = "nds|zip";
             info->need_fullpath = true;
             info->block_extract = true;
@@ -7643,7 +7814,9 @@ jobs:
             const unsigned eff_mul32 = post_boot ? target_clk9_mul32 : 32u;
             g_leap_clk9_mul      = eff_mul32;
             g_leap_clk9_recip    = recip_for_mul32(eff_mul32);
-            const bool use_25pct_arm7 = post_boot && clk7_half_opt && gov_in_3d && !dual_3d_active && (last_u7_pct < 38u);
+            const bool use_25pct_arm7 = post_boot && clk7_half_opt &&
+                                        ((gov_in_3d && !dual_3d_active && (last_u7_pct < 38u)) ||
+                                         (dual_3d_latched && d3d_steady_ready && !cart_load_busy && (last_u7_pct < 22u)));
             g_leap_shift7        = use_25pct_arm7 ? 3u : ((post_boot && clk7_half_opt) ? 2u : 1u);
             g_leap_slice_quantum = post_boot ? target_quantum : 2048;
             g_leap_pxi_coalesce  = post_boot && pxi_coal_opt;
@@ -7838,6 +8011,7 @@ jobs:
             }
             // Full-frame D3D geometry skip (active lines 0..191 + VBlank): only skip when pair-live & >=1 more skip follows (2 full build frames + 2-swap room warmup)
             g_leap_d3d_skip_geom   = dual_3d_pair_live_eff && want_skip && skip_cap_on && (d3d_skip_rem >= 1);
+            leap_sync_gx_drop_direct_flag(dual_3d_active);
             g_leap_top_fb_idx      = top_fb_idx;
             g_leap_btm_fb_idx      = btm_fb_idx;
             g_leap_shown_fb_idx    = shown_fb_idx;
@@ -7866,6 +8040,7 @@ jobs:
             g_leap_prof_sample = false;
             g_leap_d3d_skip_geom = false;
             g_leap_d3d_1scr_active = false;
+            leap_sync_gx_drop_direct_flag(dual_3d_active);
             const unsigned cur_cdma = g_leap_diag_dma_cart;
             const unsigned frame_cdma = (cur_cdma >= prev_frame_cdma) ? (cur_cdma - prev_frame_cdma) : cur_cdma;
             prev_frame_cdma = cur_cdma;
@@ -7879,7 +8054,10 @@ jobs:
               if (g_leap_pow_toggled_frame != 0u || (((nds->io.powcnt1 >> 15) & 1u) != cur_disp_ph)) d3d_pow_idle_frames = 0u;
               else if (d3d_pow_idle_frames < 1000u) ++d3d_pow_idle_frames;
               if (swapped_3d) {
-                if (was_paused && g_leap_d3d_room_warmup < 2u) g_leap_d3d_room_warmup = 2u;
+                if (was_paused) {
+                  if (g_leap_d3d_room_warmup < 2u) g_leap_d3d_room_warmup = 2u;
+                  d3d_u9_boost = 0u;
+                }
                 d3d_noswap_frames = 0u;
                 d3d_room_purged = false;
               } else {
@@ -8004,7 +8182,7 @@ jobs:
                     const unsigned need_mul = std::min(32u, (eff_mul32 * u9_8f + 57u) / 58u);
                     const unsigned want_b = (need_mul > eff_base) ? (need_mul - eff_base) : (d3d_u9_boost + 2u);
                     d3d_u9_boost = std::min(max_boost, std::max(d3d_u9_boost + 2u, want_b));
-                  } else if (u9_8f < 48u && d3d_u9_boost > 0u) {
+                  } else if (u9_8f < ((last_vr5_scene_polys <= 16u) ? 54u : 48u) && d3d_u9_boost > 0u) {
                     d3d_u9_boost = (d3d_u9_boost >= 2u) ? (d3d_u9_boost - 2u) : 0u;
                   }
                 }
@@ -8032,7 +8210,7 @@ jobs:
                 if (dual_3d_latched && eff_base1s < 32u && d3d_load_boost_frames == 0u && last_cart_dma_per_f <= 32u) {
                   const unsigned max_boost = 32u - eff_base1s;
                   if (u9 > 62u && d3d_u9_boost < max_boost) d3d_u9_boost = std::min(max_boost, d3d_u9_boost + 2u);
-                  else if (u9 < 48u && d3d_u9_boost > 0u) d3d_u9_boost = (d3d_u9_boost >= 2u) ? (d3d_u9_boost - 2u) : 0u;
+                  else if (u9 < ((last_vr5_scene_polys <= 16u) ? 54u : 48u) && d3d_u9_boost > 0u) d3d_u9_boost = (d3d_u9_boost >= 2u) ? (d3d_u9_boost - 2u) : 0u;
                 }
               } else if (gov_in_3d) {
                 d3d_u9_boost = 0u;
@@ -8321,15 +8499,15 @@ jobs:
           set(CMAKE_ASM_FLAGS_INIT "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
           set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
           TC_EOF
-          rm -rf /work/build_step58_2
-          cmake -S /work/dsperate_src -B /work/build_step58_2 -G Ninja \
+          rm -rf /work/build_step59
+          cmake -S /work/dsperate_src -B /work/build_step59 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
             -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
             -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step58_2.log
-          ninja -C /work/build_step58_2 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step58_2.log
+            -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59.log
+          ninja -C /work/build_step59 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59.log
           arm-linux-gnueabi-gcc-8 -std=gnu11 \
             -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
             -pthread -fPIC -fvisibility=hidden -O2 -fno-lto -fno-builtin \
@@ -8355,10 +8533,10 @@ jobs:
             -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
             -o /work/dsperate_libretro.so \
             /tmp/libretro_leapstergs.o \
-            /work/build_step58_2/src/core/libdsperate_core.a \
+            /work/build_step59/src/core/libdsperate_core.a \
             /tmp/leap_glibc217_shim.o \
             $VER_SCRIPT -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step58_2.log
+            -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59.log
           {
             echo ""
             echo "=== FINAL BINARY AUDIT (PRE-STRIP) ==="
@@ -8404,15 +8582,15 @@ jobs:
             arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
             echo "--- Stripped Binary Size: ---"
             ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-          } >> /work/dsperate_step58_2_audit.txt
+          } >> /work/dsperate_step59_audit.txt
           DOCKER_EOF
-      - name: Upload LeapsterGS DSperate Unified Step 58.2 (VR5 Step-B Hardware 3D) Core + Info + Audit Report
+      - name: Upload LeapsterGS DSperate Unified Step 59 (VR5 Step-B Hardware 3D) Core + Info + Audit Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dsperate_libretro_leapstergs_unified_step58_2_vr5_native_3d
+          name: dsperate_libretro_leapstergs_unified_step59_vr5_native_3d
           path: |
             dsperate_libretro.so
             dsperate_libretro.info
-            dsperate_step58_2_audit.txt
-            build_dsperate_step58_2.log
+            dsperate_step59_audit.txt
+            build_dsperate_step59.log
