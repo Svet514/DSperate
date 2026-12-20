@@ -1,4 +1,4 @@
-name: Unified Step 59.1 (100% ARM7 Audio Fix + Cutscene 16-bit OOM Downsample + Core SRM Auto-Flush + Mag-Only Sub-Crop + D3D p2/p4 Hysteresis) - Build DSperate LeapsterGS Core
+name: Unified Step 59.2 (All-Clamped Sub-Crop Bleed-Free + 2.75MB Thrash-Free VMEM + 16-bit OOM Safety Net + 100% ARM7 Audio + Core SRM Auto-Flush) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step59-1-vr5-native-3d-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step59-2-vr5-native-3d-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
     steps:
     - name: Clone Upstream DSperate & dsperate-lr
       run: |
-       rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_1_audit.txt build_dsperate_step59_1.log
+       rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_2_audit.txt build_dsperate_step59_2.log
        git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/beebono/DSperate.git dsperate_src
        git clone --depth 1 https://github.com/thwonp/dsperate-lr.git dsperate_lr_src
        {
@@ -24,7 +24,7 @@ jobs:
          git -C dsperate_src log -1 --format="%H (%ci) %s"
          echo -n "thwonp/dsperate-lr: "
          git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-       } > dsperate_step59_1_audit.txt
+       } > dsperate_step59_2_audit.txt
     - name: Generate dsperate_libretro.info
       run: |
        cat << 'INFO_EOF' > dsperate_libretro.info
@@ -39,7 +39,7 @@ jobs:
        database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
        license = "GPLv3+"
        permissions = "dynarec_optional"
-       display_version = "v4.2.0-leapstergs-unified-v59.1-vr5-native-3d"
+       display_version = "v4.2.0-leapstergs-unified-v59.2-vr5-native-3d"
        supports_no_game = "false"
        firmware_count = 3
        firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -52,11 +52,11 @@ jobs:
        firmware2_path = "firmware.bin"
        firmware2_opt = "true"
        INFO_EOF
-    - name: Patch DSperate Core (Unified Step 59.1 - 100% ARM7 Audio + Cutscene 16-bit OOM Downsample + Core SRM Auto-Flush + Mag-Only Sub-Crop + D3D p2/p4 Hysteresis)
+    - name: Patch DSperate Core (Unified Step 59.2 - All-Clamped Sub-Crop Bleed-Free + 2.75MB Thrash-Free VMEM + 16-bit OOM Safety Net + 100% ARM7 Audio + Core SRM Auto-Flush)
       run: |
        python3 - << 'PYEOF'
        import os, re
-       audit = open("dsperate_step59_1_audit.txt", "a", encoding="utf-8")
+       audit = open("dsperate_step59_2_audit.txt", "a", encoding="utf-8")
        def log_patch(msg):
            print(msg)
            audit.write(msg + "\n")
@@ -412,11 +412,10 @@ jobs:
            "  if (crop_h == 0u || crop_y + crop_h > height) crop_h = height - crop_y;\n"
            "  if (g_vr5_sub_last_sweep != frame_) {\n"
            "    g_vr5_sub_last_sweep = frame_;\n"
-           "    if (g_vr5_sub_cache.size() > 24u && ((frame_ & 3ULL) == 0ULL || g_vr5_sub_cache.size() > 160u)) {\n"
-           "      const uint64_t stale_age = (g_vr5_sub_cache.size() > 160u) ? 16ULL : 30ULL;\n"
-           "      const unsigned max_sw = (g_vr5_sub_cache.size() > 160u) ? 32u : 12u;\n"
+           "    if (g_vr5_sub_cache.size() > 192u && ((frame_ & 7ULL) == 0ULL || g_vr5_sub_cache.size() > 320u)) {\n"
+           "      const uint64_t stale_age = (g_vr5_sub_cache.size() > 320u) ? 60ULL : 120ULL;\n"
            "      unsigned swept = 0u;\n"
-           "      for (auto it = g_vr5_sub_cache.begin(); it != g_vr5_sub_cache.end() && swept < max_sw; ) {\n"
+           "      for (auto it = g_vr5_sub_cache.begin(); it != g_vr5_sub_cache.end() && swept < 16u; ) {\n"
            "        if (frame_ > it->second.last_used_frame + stale_age) {\n"
            "          if (it->second.vr5_tex_id != 0u) leap_vr5_3d_QueueDeleteTex(it->second.vr5_tex_id);\n"
            "          it = g_vr5_sub_cache.erase(it);\n"
@@ -4053,44 +4052,25 @@ jobs:
                  if (_tr > _max_tr) _max_tr = _tr;
                }}
 
-               // Strip NitroSDK +0.5-texel (+8 .4-unit) bias on even-width cells so OpenGL pixel centers sample [tx0+0.5 .. tx1-0.5]
-               if (_ws == 0u && ((_min_sr & 15) == 8) && ((_max_sr & 15) == 8) && (_max_sr > _min_sr) && ((((_max_sr - _min_sr) >> 4) & 1) == 0)) {{
-                 for (u32 _vi = 0; _vi < _nv_cap; ++_vi) _sr4[_vi] -= 8;
-                 _min_sr -= 8; _max_sr -= 8;
-               }}
-               if (_wt == 0u && ((_min_tr & 15) == 8) && ((_max_tr & 15) == 8) && (_max_tr > _min_tr) && ((((_max_tr - _min_tr) >> 4) & 1) == 0)) {{
-                 for (u32 _vi = 0; _vi < _nv_cap; ++_vi) _tr4[_vi] -= 8;
-                 _min_tr -= 8; _max_tr -= 8;
-               }}
-
-               // V59 2.5D Axis-Aligned Sprite Quad Sub-Rect Crop:
-               // Isolates [tx0..tx1) x [ty0..ty1) cells for flat-W axis-aligned 2.5D sprite/UI quads (Peppa Pig)
-               // while keeping 3D triangles & perspective/non-rect meshes (Garfield 700-poly scenes) batched on shared atlases!
-               const bool _flat_quad_w = (_nv_cap == 4u) && (_min_w <= 0 || _max_w <= _min_w || ((_max_w - _min_w) * 8LL <= _max_w));
-               bool _uv_rect_quad = _flat_quad_w;
-               if (_uv_rect_quad) {{
-                 for (u32 _qi = 0; _qi < 4u; ++_qi) {{
-                   const bool _s_corner = (_sr4[_qi] - _min_sr <= 8) || (_max_sr - _sr4[_qi] <= 8);
-                   const bool _t_corner = (_tr4[_qi] - _min_tr <= 8) || (_max_tr - _tr4[_qi] <= 8);
-                   if (!_s_corner || !_t_corner) {{ _uv_rect_quad = false; break; }}
+               const bool _do_subcrop = (_ws == 0u && _wt == 0u) &&
+                                        !(_nv_cap == 3u && TextureCache::leap_vr5_live_slots() >= 256u);
+               if (_do_subcrop) {{
+                 if (((_min_sr & 15) == 8) && ((_max_sr & 15) == 8) && (_max_sr > _min_sr)) {{
+                   for (u32 _vi = 0; _vi < _nv_cap; ++_vi) _sr4[_vi] -= 8;
+                   _min_sr -= 8; _max_sr -= 8;
                  }}
-               }}
-               const int32_t _pre_scr_span = std::max(_max_px4 - _min_px4, _max_py4 - _min_py4);
-               const int32_t _pre_tex_span = std::max<int32_t>(16, std::max(_span_s, _span_t));
-               const bool _need_subcrop_iso = (g_leap_vr5_mag_linear && (_bmode != 1u) && (_pre_scr_span * 4 > _pre_tex_span * 5)) || (_tw_px > 512 || _th_px > 512);
-               if (_ws == 0u && _wt == 0u && _uv_rect_quad && _need_subcrop_iso) {{
+                 if (((_min_tr & 15) == 8) && ((_max_tr & 15) == 8) && (_max_tr > _min_tr)) {{
+                   for (u32 _vi = 0; _vi < _nv_cap; ++_vi) _tr4[_vi] -= 8;
+                   _min_tr -= 8; _max_tr -= 8;
+                 }}
                  const int32_t _tx0 = std::clamp<int32_t>(_min_sr >> 4, 0, _tw_px - 1);
                  const int32_t _tx1 = std::clamp<int32_t>((_max_sr + 15) >> 4, _tx0 + 1, _tw_px);
                  const int32_t _ty0 = std::clamp<int32_t>(_min_tr >> 4, 0, _th_px - 1);
                  const int32_t _ty1 = std::clamp<int32_t>((_max_tr + 15) >> 4, _ty0 + 1, _th_px);
-                 const u32 _sub_w = static_cast<u32>(_tx1 - _tx0);
-                 const u32 _sub_h = static_cast<u32>(_ty1 - _ty0);
-                 if (_sub_w < static_cast<u32>(_tw_px) || _sub_h < static_cast<u32>(_th_px)) {{
-                   _crop_x = static_cast<u32>(_tx0);
-                   _crop_y = static_cast<u32>(_ty0);
-                   _crop_w = _sub_w;
-                   _crop_h = _sub_h;
-                 }}
+                 _crop_x = static_cast<u32>(_tx0);
+                 _crop_y = static_cast<u32>(_ty0);
+                 _crop_w = static_cast<u32>(_tx1 - _tx0);
+                 _crop_h = static_cast<u32>(_ty1 - _ty0);
                }}
              }}
 
@@ -5205,7 +5185,7 @@ jobs:
         static constexpr unsigned V_GL_DEPTH_ATTACHMENT = 0x8D00;
         static constexpr unsigned V_GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
         static constexpr unsigned MAX_TEX_SLOTS = 512u;
-        static constexpr uint32_t DEFAULT_SOFT_VMEM_CAP = 1835008u; // 1.75 MB (1792 KB) VR5 texture VMEM budget (prevents cutscene VMEM fragmentation)
+        static constexpr uint32_t DEFAULT_SOFT_VMEM_CAP = 2883584u; // 2.75 MB (2816 KB) VR5 texture VMEM budget
         struct Vr5TexSlot {
          unsigned gl_tid = 0u;
          uint32_t gen = 1u;
@@ -6245,14 +6225,9 @@ jobs:
             free_slot_locked_ctx(sidx);
             sidx = 0u;
            }
-           if (cur_scene_seq > 2ULL) {
+           if (cur_scene_seq > 3ULL) {
             while (live_tex_vmem_bytes + need_vmem > soft_vmem_cap) {
-             if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 2ULL)) break;
-            }
-           }
-           if (cur_scene_seq > 1ULL && live_tex_vmem_bytes + need_vmem > soft_vmem_cap) {
-            while (live_tex_vmem_bytes + need_vmem > soft_vmem_cap) {
-             if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 1ULL)) break;
+             if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 3ULL)) break;
             }
            }
            sidx = alloc_slot_index_locked_ctx();
@@ -6364,16 +6339,19 @@ jobs:
           clear_gl_errors();
           if (ge == V_GL_OUT_OF_MEMORY) {
            ++g_leap_vr5_diag_oom_rec;
-           const uint64_t allow_evict_sc = (cur_scene_seq > 0ULL) ? (cur_scene_seq - 1ULL) : 0ULL;
+           const uint64_t safe_sc = (cur_scene_seq > 2ULL) ? (cur_scene_seq - 2ULL) : ((cur_scene_seq > 0ULL) ? (cur_scene_seq - 1ULL) : 0ULL);
            unsigned evicted_n = 0u;
            for (int ev = 0; ev < 32; ++ev) {
-            if (!evict_oldest_slot_locked_ctx(allow_evict_sc)) break;
+            if (!evict_oldest_slot_locked_ctx(safe_sc)) break;
             ++evicted_n;
            }
-           if (evicted_n > 0u) {
-            if (p_glFinish) p_glFinish();
-            soft_vmem_cap = std::max<uint32_t>(1179648u, std::min(soft_vmem_cap, live_tex_vmem_bytes + 262144u));
+           if (evicted_n == 0u && cur_scene_seq > 1ULL) {
+            for (int ev = 0; ev < 16; ++ev) {
+             if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 1ULL)) break;
+             ++evicted_n;
+            }
            }
+           if (evicted_n > 0u && p_glFinish) p_glFinish();
            if (evicted_n == 0u || attempt >= 1u) {
             if (uw <= 8u && uh <= 8u) break;
             ++ds_shift;
@@ -6539,14 +6517,9 @@ jobs:
                         slots[sidx].fmt_kind == fmt_kind && p_glTexSubImage2D != nullptr);
             if (!can_reuse) {
              if (sidx != 0u) { free_slot_locked_ctx(sidx); sidx = 0u; }
-             if (cur_scene_seq > 2ULL) {
+             if (cur_scene_seq > 3ULL) {
               while (live_tex_vmem_bytes + need_vmem > soft_vmem_cap) {
-               if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 2ULL)) break;
-              }
-             }
-             if (cur_scene_seq > 1ULL && live_tex_vmem_bytes + need_vmem > soft_vmem_cap) {
-              while (live_tex_vmem_bytes + need_vmem > soft_vmem_cap) {
-               if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 1ULL)) break;
+               if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 3ULL)) break;
               }
              }
              sidx = alloc_slot_index_locked_ctx();
@@ -6613,16 +6586,19 @@ jobs:
              break;
             }
             ++g_leap_vr5_diag_oom_rec;
-            const uint64_t allow_evict_sc = (cur_scene_seq > 0ULL) ? (cur_scene_seq - 1ULL) : 0ULL;
+            const uint64_t safe_sc = (cur_scene_seq > 2ULL) ? (cur_scene_seq - 2ULL) : ((cur_scene_seq > 0ULL) ? (cur_scene_seq - 1ULL) : 0ULL);
             unsigned evicted_n = 0u;
             for (int ev = 0; ev < 32; ++ev) {
-             if (!evict_oldest_slot_locked_ctx(allow_evict_sc)) break;
+             if (!evict_oldest_slot_locked_ctx(safe_sc)) break;
              ++evicted_n;
             }
-            if (evicted_n > 0u) {
-             if (p_glFinish) p_glFinish();
-             soft_vmem_cap = std::max<uint32_t>(1179648u, std::min(soft_vmem_cap, live_tex_vmem_bytes + 262144u));
+            if (evicted_n == 0u && cur_scene_seq > 1ULL) {
+             for (int ev = 0; ev < 16; ++ev) {
+              if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 1ULL)) break;
+              ++evicted_n;
+             }
             }
+            if (evicted_n > 0u && p_glFinish) p_glFinish();
             if (evicted_n == 0u || oom_try >= 1u) {
              if (uw <= 8u && uh <= 8u) break;
              const unsigned nuw = (uw > 8u) ? (uw >> 1) : 8u;
@@ -7508,7 +7484,7 @@ jobs:
         if (!telemetry_on || tfp) return;
         tfp = std::fopen("/tmp/dsperate_telemetry.log", "w");
         if (tfp) {
-         std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.1 (100% ARM7 Audio Fix + Cutscene 16-bit OOM Downsample + Core SRM Auto-Flush + Mag-Only Sub-Crop + D3D p2/p4 Hysteresis) ===\n", tfp);
+         std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.2 (All-Clamped Sub-Crop Bleed-Free + 2.75MB Thrash-Free VMEM + 16-bit OOM Safety Net + 100% ARM7 Audio + Core SRM Auto-Flush) ===\n", tfp);
          std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:vb:gp:rb|p:d) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n", tfp);
          std::fflush(tfp);
         }
@@ -7594,7 +7570,7 @@ jobs:
        RETRO_API void retro_get_system_info(retro_system_info* info) {
         std::memset(info, 0, sizeof *info);
         info->library_name = "DSperate";
-        info->library_version = "v4.2.0-leapstergs-unified-v59.1-vr5-native-3d";
+        info->library_version = "v4.2.0-leapstergs-unified-v59.2-vr5-native-3d";
         info->valid_extensions = "nds|zip";
         info->need_fullpath = true;
         info->block_extract = true;
@@ -7835,7 +7811,7 @@ jobs:
           } else {
            target_clk9_mul32 = std::min(32u, auto_d3d_mul32 + d3d_u9_boost);
           }
-          eff_fs_mode = (pace_debt_us > 44000 && (d3d_use_p4 || d3d_avg_frame_us > 23200u)) ? SkipMode::Deadline3 : SkipMode::Deadline2;
+          eff_fs_mode = (pace_debt_us > 44000 && (d3d_use_p4 || d3d_avg_frame_us > 24200u)) ? SkipMode::Deadline3 : SkipMode::Deadline2;
          } else if (gov_in_3d) {
           const unsigned base_3d = (last_xit_per_f > 100u) ? std::max(12u, auto_3d_mul32) : ((last_xit_per_f > 40u) ? std::max(10u, auto_3d_mul32) : auto_3d_mul32);
           target_clk9_mul32 = std::min(18u, base_3d + gov_u9_boost);
@@ -7924,8 +7900,8 @@ jobs:
              d3d_render_run = 0u;
              const bool should_skp = (eff_fs_mode == SkipMode::Fixed1 || eff_fs_mode == SkipMode::Fixed2) || (pace_debt_us > 5500);
              if (should_skp) {
-              if (max_skips >= 3u && pace_debt_us > 44000 && d3d_avg_frame_us > 23200u) d3d_use_p4 = true;
-              else if (d3d_avg_frame_us < 20400u || pace_debt_us < 28000) d3d_use_p4 = false;
+              if (max_skips >= 3u && pace_debt_us > 44000 && d3d_avg_frame_us > 24200u) d3d_use_p4 = true;
+              else if (d3d_avg_frame_us < 21800u || pace_debt_us < 28000) d3d_use_p4 = false;
               const int skp_n = (eff_fs_mode == SkipMode::Fixed1) ? 2
                       : (eff_fs_mode == SkipMode::Fixed2) ? 4
                       : (d3d_use_p4 && max_skips >= 3u) ? 4 : 2;
@@ -8547,15 +8523,15 @@ jobs:
        set(CMAKE_ASM_FLAGS_INIT "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
        set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
        TC_EOF
-       rm -rf /work/build_step59_1
-       cmake -S /work/dsperate_src -B /work/build_step59_1 -G Ninja \
+       rm -rf /work/build_step59_2
+       cmake -S /work/dsperate_src -B /work/build_step59_2 -G Ninja \
          -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
          -DCMAKE_BUILD_TYPE=Release \
          -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
          -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
          -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-         -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_1.log
-       ninja -C /work/build_step59_1 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_1.log
+         -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_2.log
+       ninja -C /work/build_step59_2 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_2.log
        arm-linux-gnueabi-gcc-8 -std=gnu11 \
          -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
          -pthread -fPIC -fvisibility=hidden -O2 -fno-lto -fno-builtin \
@@ -8581,10 +8557,10 @@ jobs:
          -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
          -o /work/dsperate_libretro.so \
          /tmp/libretro_leapstergs.o \
-         /work/build_step59_1/src/core/libdsperate_core.a \
+         /work/build_step59_2/src/core/libdsperate_core.a \
          /tmp/leap_glibc217_shim.o \
          $VER_SCRIPT -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-         -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_1.log
+         -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_2.log
        {
          echo ""
          echo "=== FINAL BINARY AUDIT (PRE-STRIP) ==="
@@ -8630,15 +8606,15 @@ jobs:
          arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
          echo "--- Stripped Binary Size: ---"
          ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-       } >> /work/dsperate_step59_1_audit.txt
+       } >> /work/dsperate_step59_2_audit.txt
        DOCKER_EOF
-    - name: Upload LeapsterGS DSperate Unified Step 59.1 (VR5 Step-B Hardware 3D) Core + Info + Audit Report
+    - name: Upload LeapsterGS DSperate Unified Step 59.2 (VR5 Step-B Hardware 3D) Core + Info + Audit Report
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: dsperate_libretro_leapstergs_unified_step59_1_vr5_native_3d
+        name: dsperate_libretro_leapstergs_unified_step59_2_vr5_native_3d
         path: |
           dsperate_libretro.so
           dsperate_libretro.info
-          dsperate_step59_1_audit.txt
-          build_dsperate_step59_1.log
+          dsperate_step59_2_audit.txt
+          build_dsperate_step59_2.log
