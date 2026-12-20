@@ -1771,14 +1771,21 @@ jobs:
            bool(re.search(rf"\bcart\.{fld}\b", ioc_raw))
            for fld in ("romctrl", "event_armed", "next_word_at", "transfer_pos", "transfer_len")
        )
-       # V59 Safe Fast-IO: probe upstream signatures dynamically; never short-circuit 0x040001A4 ROMCTRL so boot cart_pre_settle stays exact
-       has_dma_read_3  = bool(re.search(r"\bnds_\.dma\.read\s*\(\s*\w+\s*,\s*\w+\s*,\s*\w+\s*\)", ioc_raw))
-       has_dma_write_4 = bool(re.search(r"\bnds_\.dma\.write\s*\(\s*\w+\s*,\s*\w+\s*,\s*\w+\s*,\s*\w+\s*\)", ioc_raw))
-       has_gpu_read_2  = bool(re.search(r"\bnds_\.gpu\.read\s*\(\s*\w+\s*,\s*\w+\s*\)", ioc_raw))
-       has_gpu_write_3 = bool(re.search(r"\bnds_\.gpu\.write\s*\(\s*\w+\s*,\s*\w+\s*,\s*\w+\s*\)", ioc_raw))
-       has_cpuio_ime   = bool(re.search(r"\bcpu_io\[[^\]]+\]\.ime\b", ioc_raw))
-       has_cpuio_ie    = bool(re.search(r"\bcpu_io\[[^\]]+\]\.ie\b", ioc_raw))
-       m_cpuio_if      = re.search(r"\bcpu_io\[[^\]]+\]\.(ifl|if_|irq_flags)\b", ioc_raw)
+       # V59 Safe Fast-IO: probe exact parameter-matched calls inside Io::read / Io::write bodies; never short-circuit 0x040001A4 ROMCTRL
+       _m_ior_raw = re.search(r"\bu32\s+Io::read\s*\(\s*Cpu\s+(\w+)\s*,\s*u32\s+(\w+)\s*,\s*u32\s+(\w+)\s*\)\s*\{", ioc_raw)
+       _m_iow_raw = re.search(r"\bvoid\s+Io::write\s*\(\s*Cpu\s+(\w+)\s*,\s*u32\s+(\w+)\s*,\s*u32\s+(\w+)\s*,\s*u32\s+(\w+)\s*\)\s*\{", ioc_raw)
+       assert _m_ior_raw and _m_iow_raw
+       _ior_body_raw, _ = span_block(ioc_raw, _m_ior_raw.end())
+       _iow_body_raw, _ = span_block(ioc_raw, _m_iow_raw.end())
+       _rc, _ra, _rw = _m_ior_raw.group(1), _m_ior_raw.group(2), _m_ior_raw.group(3)
+       _wc, _wa, _ww, _wv = _m_iow_raw.group(1), _m_iow_raw.group(2), _m_iow_raw.group(3), _m_iow_raw.group(4)
+       has_dma_read_3  = bool(re.search(rf"\bnds_\.dma\.read\s*\(\s*{re.escape(_rc)}\s*,\s*{re.escape(_ra)}\s*,\s*{re.escape(_rw)}\s*\)", _ior_body_raw))
+       has_dma_write_4 = bool(re.search(rf"\bnds_\.dma\.write\s*\(\s*{re.escape(_wc)}\s*,\s*{re.escape(_wa)}\s*,\s*{re.escape(_ww)}\s*,\s*{re.escape(_wv)}\s*\)", _iow_body_raw))
+       has_gpu_read_2  = bool(re.search(rf"\bnds_\.gpu\.read\s*\(\s*{re.escape(_ra)}\s*,\s*{re.escape(_rw)}\s*\)", _ior_body_raw))
+       has_gpu_write_3 = bool(re.search(rf"\bnds_\.gpu\.write\s*\(\s*{re.escape(_wa)}\s*,\s*{re.escape(_ww)}\s*,\s*{re.escape(_wv)}\s*\)", _iow_body_raw))
+       has_cpuio_ime   = bool(re.search(r"\bcpu_io\[[^\]]+\]\.ime\b", _ior_body_raw)) and bool(re.search(r"\bcpu_io\[[^\]]+\]\.ime\b", _iow_body_raw))
+       has_cpuio_ie    = bool(re.search(r"\bcpu_io\[[^\]]+\]\.ie\b", _ior_body_raw))
+       m_cpuio_if      = re.search(r"\bcpu_io\[[^\]]+\]\.(ifl|if_|irq_flags)\b", _ior_body_raw)
        cpuio_if_fld    = m_cpuio_if.group(1) if m_cpuio_if else None
        cart_pre_settle = ""
        if has_cart_settle:
@@ -1899,8 +1906,8 @@ jobs:
                f"if (_raddr == 0x040002ACu) {{ ++g_leap_diag_io_fast; return static_cast<u32>(static_cast<u64>(math.{rrf}) >> 32); }} }} }}\n              "
            )
        ime_fast_r = (f"if (_raddr == 0x04000208u && ({wa} == 16u || {wa} == 32u || {wa} == 8u)) {{ ++g_leap_diag_io_fast; return cpu_io[_ci].ime ? 1u : 0u; }}\n              " if has_cpuio_ime else "")
-       ie_fast_r  = (f"if (_raddr == 0x04000210u && {wa} == 32u) {{ ++g_leap_diag_io_fast; return cpu_io[_ci].ie; }}\n              " if has_cpuio_ie else "")
-       if_fast_r  = (f"if (_raddr == 0x04000214u && {wa} == 32u) {{ ++g_leap_diag_io_fast; return cpu_io[_ci].{cpuio_if_fld}; }}\n              " if cpuio_if_fld else "")
+       ie_fast_r  = (f"if (_raddr == 0x04000210u && {wa} == 32u) {{ ++g_leap_diag_io_fast; return static_cast<u32>(cpu_io[_ci].ie); }}\n              " if has_cpuio_ie else "")
+       if_fast_r  = (f"if (_raddr == 0x04000214u && {wa} == 32u) {{ ++g_leap_diag_io_fast; return static_cast<u32>(cpu_io[_ci].{cpuio_if_fld}); }}\n              " if cpuio_if_fld else "")
        dma_fast_r = (f"if ((_raddr - 0x040000B0u) < 0x30u) {{ ++g_leap_diag_io_fast; return nds_.dma.read(_rca, _raddr, {wa}); }}\n              " if has_dma_read_3 else "")
        gpu_fast_r = (f"if (_rca == Cpu::ARM9 && (((_raddr < 0x0400006Cu) && _raddr != 0x04000004u && _raddr != 0x04000006u && _raddr != 0x04000060u) || ((_raddr - 0x04001000u) < 0x6Cu))) {{ ++g_leap_diag_io_fast; return nds_.gpu.read(_raddr, {wa}); }}\n              " if has_gpu_read_2 else "")
        io_read_wrap = f"""u32 Io::read(Cpu {ca}, u32 {aa}, u32 {wa}) {{
@@ -2492,6 +2499,7 @@ jobs:
            'extern "C" __attribute__((visibility("hidden"))) bool g_leap_prof_sample;\n'
            'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_fast_dma;\n'
            'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_gx_dma;\n'
+           'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_io_fast;\n'
            'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_dma_cart;\n'
            'extern "C" __attribute__((visibility("hidden"))) unsigned long long g_leap_diag_dma_us;\n'
            'static inline ds::u64 leap_dma_now_us() { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ds::u64(ts.tv_sec) * 1000000ULL + ds::u64(ts.tv_nsec) / 1000ULL; }\n'
@@ -2946,12 +2954,18 @@ jobs:
        # 7. Gpu3D: Full-Frame Dual-3D Skipped-Scene Fast-Drain + Single-3D A3D Cull + Fog/AA Strip:
        #    Why: Skips vertex transform, lighting, clipping & sorting on 50% of Dual-3D VBlanks (15-24 swaps/s) while keeping matrix state exact.
        g3dh_path = "dsperate_src/src/core/gpu/gpu3d.h"
-       g3dh_raw = (
+       _g3dh_orig = open(g3dh_path, "r", encoding="utf-8").read()
+       _g3dh_ext = (
            'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_3d_fifo_words;\n'
            'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_3d_active_frame;\n'
            'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_gx_pkt_skip;\n'
            'extern "C" __attribute__((visibility("hidden"))) bool g_leap_gx_drop_direct_ports;\n'
-       ) + open(g3dh_path, "r", encoding="utf-8").read()
+       )
+       if "#pragma once" in _g3dh_orig:
+           _g3dh_nl = _g3dh_orig.find("\n", _g3dh_orig.find("#pragma once")) + 1
+           g3dh_raw = _g3dh_orig[:_g3dh_nl] + _g3dh_ext + _g3dh_orig[_g3dh_nl:]
+       else:
+           g3dh_raw = _g3dh_ext + _g3dh_orig
        g3dh_new, n_gxpw = re.subn(
            r"(void\s+gx_port_write\s*\(\s*u32\s+addr\s*,\s*u32\s+value\s*\)\s*\{[^}]*?if\s*\(\s*!geometry_on_\s*\)\s*return\s*;)",
            r"\1\n    ++g_leap_3d_fifo_words; g_leap_3d_active_frame = 1u;\n    if (__builtin_expect(g_leap_gx_drop_direct_ports, 0) && cmd_n_ == 0u && ((addr >= 0x04000480u && addr <= 0x040004D3u) || (addr >= 0x04000500u && addr <= 0x04000507u))) { ++g_leap_diag_gx_pkt_skip; return; }",
@@ -3054,7 +3068,8 @@ jobs:
          return i;
        }
        '''
-       g3d_txt = g3d_txt[:m_da.start()] + g3d_bulk_impl + g3d_txt[m_da.start():m_da.end()] + "\n  if (cmd_n_ >= 16u) g_leap_3d_active_frame = 1u;\n  LeapGxTimer _lgx_da;\n" + g3d_txt[m_da.end():]
+       _, da_close = span_block(g3d_txt, m_da.end())
+       g3d_txt = g3d_txt[:m_da.end()] + "\n  if (cmd_n_ >= 16u) g_leap_3d_active_frame = 1u;\n  LeapGxTimer _lgx_da;\n" + g3d_txt[m_da.end():da_close + 1] + "\n" + g3d_bulk_impl + g3d_txt[da_close + 1:]
        m_fin = re.search(r"\bvoid\s+Gpu3D::finalise_list\s*\(\s*\)\s*\{", g3d_txt)
        assert m_fin
        fin_guard = """
@@ -3311,7 +3326,7 @@ jobs:
        )
        m_ptm_match = re.search(ptm_pat, r3d_txt)
        assert m_ptm_match, "Upstream poly_texels_ loop pattern not found in render3d.cpp"
-       orig_shade_setup = " ".join(m_ptm_match.group(1).strip().split())
+       orig_shade_setup = " ".join(re.sub(r"/\*.*?\*/", "", re.sub(r"//[^\n]*", "", m_ptm_match.group(1)), flags=re.S).strip().split())
        log_patch(f"[V53-ShadeSetup] Preserved upstream Shade pre-init: `{orig_shade_setup}`")
        orig_tsh_setup = re.sub(r"\bsh\b", "_tsh", orig_shade_setup)
        r3d_txt = (
