@@ -1,4 +1,4 @@
-name: Unified Step 59.10 (ROMCTRL PIO Hang Fix + Exact Tight SubCrop Logo Fix + GL TexSlot Reuse + D3D Pass-1 2D Elision + Zero-Cost Telemetry Off) - Build DSperate LeapsterGS Core
+name: Unified Step 59.11 (8-12/f Trickle Room Evict + Cart-DMA Transition Frameskip + 48-Scene Animation-Safe Slot Reuse) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step59-10-vr5-native-3d-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step59-11-vr5-native-3d-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
   steps:
   - name: Clone Upstream DSperate & dsperate-lr
     run: |
-     rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_10_audit.txt build_dsperate_step59_10.log
+     rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_11_audit.txt build_dsperate_step59_11.log
      git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/beebono/DSperate.git dsperate_src
      git clone --depth 1 https://github.com/thwonp/dsperate-lr.git dsperate_lr_src
      {
@@ -24,7 +24,7 @@ jobs:
        git -C dsperate_src log -1 --format="%H (%ci) %s"
        echo -n "thwonp/dsperate-lr: "
        git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-     } > dsperate_step59_10_audit.txt
+     } > dsperate_step59_11_audit.txt
   - name: Generate dsperate_libretro.info
     run: |
      cat << 'INFO_EOF' > dsperate_libretro.info
@@ -39,7 +39,7 @@ jobs:
      database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
      license = "GPLv3+"
      permissions = "dynarec_optional"
-     display_version = "v4.2.0-leapstergs-unified-v59.10-vr5-native-3d"
+     display_version = "v4.2.0-leapstergs-unified-v59.11-vr5-native-3d"
      supports_no_game = "false"
      firmware_count = 3
      firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -52,11 +52,11 @@ jobs:
      firmware2_path = "firmware.bin"
      firmware2_opt = "true"
      INFO_EOF
-  - name: Patch DSperate Core (Unified Step 59.10 - ROMCTRL PIO Hang Fix + Exact Tight SubCrop Logo Fix + GL TexSlot Reuse + D3D Pass-1 2D Elision + Zero-Cost Telemetry Off)
+  - name: Patch DSperate Core (Unified Step 59.11 - 8-12/f Trickle Room Evict + Cart-DMA Transition Frameskip + 48-Scene Animation-Safe Slot Reuse)
     run: |
      python3 - << 'PYEOF'
      import os, re
-     audit = open("dsperate_step59_10_audit.txt", "a", encoding="utf-8")
+     audit = open("dsperate_step59_11_audit.txt", "a", encoding="utf-8")
      def log_patch(msg):
          print(msg)
          audit.write(msg + "\n")
@@ -421,10 +421,10 @@ jobs:
          "  if (crop_h == 0u || crop_y + crop_h > height) crop_h = height - crop_y;\n"
          "  if (g_vr5_sub_last_sweep != frame_) {\n"
          "    g_vr5_sub_last_sweep = frame_;\n"
-         "    if (g_vr5_sub_cache.size() > 192u && ((frame_ & 7ULL) == 0ULL || g_vr5_sub_cache.size() > 320u)) {\n"
-         "      const uint64_t stale_age = (g_vr5_sub_cache.size() > 320u) ? 60ULL : 120ULL;\n"
+         "    if (g_vr5_sub_cache.size() > 288u && ((frame_ & 7ULL) == 0ULL || g_vr5_sub_cache.size() > 448u)) {\n"
+         "      const uint64_t stale_age = (g_vr5_sub_cache.size() > 448u) ? 180ULL : 360ULL;\n"
          "      unsigned swept = 0u;\n"
-         "      for (auto it = g_vr5_sub_cache.begin(); it != g_vr5_sub_cache.end() && swept < 16u; ) {\n"
+         "      for (auto it = g_vr5_sub_cache.begin(); it != g_vr5_sub_cache.end() && swept < 8u; ) {\n"
          "        if (frame_ > it->second.last_used_frame + stale_age) {\n"
          "          if (it->second.vr5_tex_id != 0u) leap_vr5_3d_QueueDeleteTex(it->second.vr5_tex_id);\n"
          "          it = g_vr5_sub_cache.erase(it);\n"
@@ -3103,6 +3103,7 @@ jobs:
      extern "C" LEAP_HIDDEN bool g_leap_gov_in_3d;
      extern "C" LEAP_HIDDEN bool g_leap_3d_heavy_debt;
      extern "C" LEAP_HIDDEN bool g_leap_d3d_skip_geom;
+     extern "C" LEAP_HIDDEN bool g_leap_d3d_freeze_3d_load;
      extern "C" LEAP_HIDDEN unsigned g_leap_d3d_room_warmup;
      extern "C" LEAP_HIDDEN bool g_leap_prof_sample;
      extern "C" LEAP_HIDDEN bool g_leap_allow_3d_fx;
@@ -3187,6 +3188,7 @@ jobs:
      m_fin = re.search(r"\bvoid\s+Gpu3D::finalise_list\s*\(\s*\)\s*\{", g3d_txt)
      assert m_fin
      fin_guard = """
+       g_leap_d3d_freeze_3d_load = false;
        if (g_leap_d3d_room_warmup > 0u) {
          --g_leap_d3d_room_warmup;
          g_d3d_fast_drain = false;
@@ -3479,6 +3481,7 @@ jobs:
      assert m_r3d
      r3d_txt = r3d_txt[:m_r3d.end()] + (
          "\n  if (aa_) set_aa(false);"
+         "\n  if (rendered_once_ && __builtin_expect(g_leap_d3d_freeze_3d_load, 0)) return;"
          "\n  if (rendered_once_ && !nds_.gpu.leap_has_capture_or_d3d() && "
          "(g_leap_last_swap_culled || (g_leap_cull_hidden_3d && nds_.gpu.leap_can_cull_engine_a(nds_.io.powcnt1)))) return;"
          "\n  {"
@@ -3879,6 +3882,7 @@ jobs:
        bool                prof_sampled;
      };
      extern "C" LEAP_HIDDEN bool     g_leap_d3d_1scr_active;
+     extern "C" LEAP_HIDDEN bool     g_leap_d3d_freeze_3d_load;
      extern "C" LEAP_HIDDEN int      g_leap_top_fb_idx;
      extern "C" LEAP_HIDDEN int      g_leap_btm_fb_idx;
      extern "C" LEAP_HIDDEN int      g_leap_shown_fb_idx;
@@ -4675,6 +4679,7 @@ jobs:
      LEAP_HIDDEN bool g_leap_d3d_skip_geom = false;
      LEAP_HIDDEN bool g_leap_d3d_1scr_active = false;
      LEAP_HIDDEN bool g_leap_d3d_suppress_p1 = false;
+     LEAP_HIDDEN bool g_leap_d3d_freeze_3d_load = false;
      LEAP_HIDDEN int g_leap_last_e0_scr = -1;
      LEAP_HIDDEN int g_leap_top_fb_idx = 0;
      LEAP_HIDDEN int g_leap_btm_fb_idx = 1;
@@ -4819,7 +4824,7 @@ jobs:
      int fs_left = 0, fs_blocks = 0;
      unsigned gov_u9_boost = 0u, d3d_u9_boost = 0u;
      unsigned dual_single_streak = 0u, d3d_seen_phases = 0u, d3d_render_run = 0u;
-     unsigned d3d_load_boost_frames = 0u, prev_frame_cdma = 0u;
+     unsigned d3d_load_boost_frames = 0u, prev_frame_cdma = 0u, last_step_cdma = 0u;
      unsigned d3d_pow_idle_frames = 0u, d3d_noswap_frames = 0u;
      uint64_t prev_d3d_swaps = 0ULL;
      int d3d_skip_rem = 0;
@@ -5047,16 +5052,17 @@ jobs:
      g_leap_vr5_diag_acq_calls = g_leap_vr5_diag_acq_direct = g_leap_vr5_diag_acq_lookup = g_leap_vr5_diag_acq_fail = 0;
      g_leap_vr5_diag_uploads = g_leap_vr5_diag_nonwhite_px = g_leap_vr5_diag_oom_rec = 0;
      prev_frame_cdma = 0u;
+     last_step_cdma = 0u;
      u9_probe_cyc0 = u9_probe_cap0 = 0ULL;
      }
      static inline void reset_d3d_tracking() {
      g_leap_hb_poll_guard = 0u;
      g_leap_dual_3d_guard = g_leap_dispcap_seen = g_leap_pow_swap_cnt = g_leap_pow_toggled_frame = g_leap_d3d_room_warmup = 0u;
-     g_leap_d3d_1scr_active = false; g_leap_d3d_suppress_p1 = false; g_leap_last_e0_scr = -1; g_leap_r3d_check_line0 = false; g_leap_last_r3d_pow15 = 0u; g_leap_pow_flips_after_214 = false;
+     g_leap_d3d_1scr_active = false; g_leap_d3d_suppress_p1 = false; g_leap_d3d_freeze_3d_load = false; g_leap_last_e0_scr = -1; g_leap_r3d_check_line0 = false; g_leap_last_r3d_pow15 = 0u; g_leap_pow_flips_after_214 = false;
      d3d_room_purged = false;
      g_leap_hb_dma_mask = g_leap_hb_dma_crit_mask = g_leap_spu_active_shift = 0u;
      dual_single_streak = d3d_seen_phases = d3d_render_run = 0u;
-     d3d_u9_boost = d3d_load_boost_frames = prev_frame_cdma = 0u;
+     d3d_u9_boost = d3d_load_boost_frames = prev_frame_cdma = last_step_cdma = 0u;
      d3d_pow_idle_frames = d3d_noswap_frames = 0u;
      prev_d3d_swaps = 0ULL;
      d3d_skip_rem = 0;
@@ -5429,7 +5435,9 @@ jobs:
      static constexpr unsigned V_GL_DEPTH_ATTACHMENT = 0x8D00;
      static constexpr unsigned V_GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
      static constexpr unsigned MAX_TEX_SLOTS = 512u;
-     static constexpr uint32_t DEFAULT_SOFT_VMEM_CAP = 2883584u; // 2.75 MB (2816 KB) VR5 texture VMEM budget
+     static constexpr uint32_t DEFAULT_SOFT_VMEM_CAP = 3670016u; // 3.50 MB (3584 KB) VR5 texture VMEM budget (keeps active animation cycles resident)
+     static constexpr uint64_t ANIM_PROTECT_SCENES = 48ULL;
+     static constexpr uint64_t WARM_PROTECT_SCENES = 16ULL;
      struct Vr5TexSlot {
      unsigned gl_tid = 0u;
      uint32_t gen = 1u;
@@ -5472,6 +5480,7 @@ jobs:
      uint32_t live_tex_count = 0u;
      uint32_t soft_vmem_cap = DEFAULT_SOFT_VMEM_CAP;
      uint64_t cur_scene_seq = 1ULL;
+     unsigned room_evict_cursor = 1u;
      uint8_t tex_wrap_cache[2048] = {};
      std::vector<uint32_t> ds_downsample_scratch;
      std::vector<uint32_t> tex_upload_scratch32;
@@ -5713,18 +5722,72 @@ jobs:
      free_slot_locked_ctx(best_idx);
      return true;
      }
-     unsigned alloc_slot_index_locked_ctx() {
+     unsigned find_free_slot_index_locked_ctx() const {
      for (unsigned i = 1u; i < MAX_TEX_SLOTS; ++i) {
      if (slots[i].gl_tid == 0u) return i;
      }
-     const uint64_t safe_prev = (cur_scene_seq > 1ULL) ? (cur_scene_seq - 1ULL) : 0ULL;
-     if (cur_scene_seq > 2ULL && evict_oldest_slot_locked_ctx(cur_scene_seq - 2ULL)) {
-     for (unsigned i = 1u; i < MAX_TEX_SLOTS; ++i) if (slots[i].gl_tid == 0u) return i;
+     return 0u;
      }
-     if (evict_oldest_slot_locked_ctx(safe_prev)) {
-     for (unsigned i = 1u; i < MAX_TEX_SLOTS; ++i) if (slots[i].gl_tid == 0u) return i;
+     unsigned alloc_slot_index_locked_ctx() {
+     if (const unsigned f = find_free_slot_index_locked_ctx(); f != 0u) return f;
+     const uint64_t tiers[4] = {
+     (cur_scene_seq > ANIM_PROTECT_SCENES) ? (cur_scene_seq - ANIM_PROTECT_SCENES) : 0ULL,
+     (cur_scene_seq > WARM_PROTECT_SCENES) ? (cur_scene_seq - WARM_PROTECT_SCENES) : 0ULL,
+     (cur_scene_seq > 4ULL) ? (cur_scene_seq - 4ULL) : 0ULL,
+     (cur_scene_seq > 1ULL) ? (cur_scene_seq - 1ULL) : 0ULL,
+     };
+     for (uint64_t max_sc : tiers) {
+     if (max_sc > 0ULL && evict_oldest_slot_locked_ctx(max_sc)) {
+     if (const unsigned f = find_free_slot_index_locked_ctx(); f != 0u) return f;
+     }
      }
      return 0u;
+     }
+     unsigned acquire_or_recycle_slot_locked_ctx(unsigned uw, unsigned uh, uint8_t fmt_kind, uint32_t need_vmem, bool& out_reused) {
+     out_reused = false;
+     if (live_tex_vmem_bytes + need_vmem <= soft_vmem_cap && live_tex_count < 448u) {
+     if (const unsigned f = find_free_slot_index_locked_ctx(); f != 0u) return f;
+     }
+     if (cur_scene_seq > ANIM_PROTECT_SCENES) {
+     const uint64_t stale_sc = cur_scene_seq - ANIM_PROTECT_SCENES;
+     if (const unsigned r = recycle_matching_slot_locked_ctx(uw, uh, fmt_kind, stale_sc); r != 0u) {
+     out_reused = true;
+     return r;
+     }
+     unsigned ev_cnt = 0u;
+     while ((live_tex_vmem_bytes + need_vmem > soft_vmem_cap || live_tex_count >= MAX_TEX_SLOTS - 1u) && ev_cnt < 12u) {
+     if (!evict_oldest_slot_locked_ctx(stale_sc)) break;
+     ++ev_cnt;
+     }
+     }
+     if (live_tex_vmem_bytes + need_vmem <= soft_vmem_cap) {
+     if (const unsigned f = find_free_slot_index_locked_ctx(); f != 0u) return f;
+     }
+     if (cur_scene_seq > WARM_PROTECT_SCENES) {
+     const uint64_t warm_sc = cur_scene_seq - WARM_PROTECT_SCENES;
+     if (const unsigned r = recycle_matching_slot_locked_ctx(uw, uh, fmt_kind, warm_sc); r != 0u) {
+     out_reused = true;
+     return r;
+     }
+     unsigned ev_cnt = 0u;
+     while ((live_tex_vmem_bytes + need_vmem > soft_vmem_cap || live_tex_count >= MAX_TEX_SLOTS - 1u) && ev_cnt < 12u) {
+     if (!evict_oldest_slot_locked_ctx(warm_sc)) break;
+     ++ev_cnt;
+     }
+     }
+     if (live_tex_vmem_bytes + need_vmem > soft_vmem_cap && cur_scene_seq > 6ULL) {
+     const uint64_t last_sc = cur_scene_seq - 6ULL;
+     if (const unsigned r = recycle_matching_slot_locked_ctx(uw, uh, fmt_kind, last_sc); r != 0u) {
+     out_reused = true;
+     return r;
+     }
+     unsigned ev_cnt = 0u;
+     while (live_tex_vmem_bytes + need_vmem > soft_vmem_cap && ev_cnt < 8u) {
+     if (!evict_oldest_slot_locked_ctx(last_sc)) break;
+     ++ev_cnt;
+     }
+     }
+     return alloc_slot_index_locked_ctx();
      }
      unsigned link_3d_prog(unsigned vs, const char* fs_src) {
      int ok = 0;
@@ -6242,6 +6305,7 @@ jobs:
      live_tex_count = 0u;
      soft_vmem_cap = DEFAULT_SOFT_VMEM_CAP;
      cur_scene_seq = 1ULL;
+     room_evict_cursor = 1u;
      std::memset(tex_wrap_cache, 0xFF, sizeof tex_wrap_cache);
      std::snprintf(fail_reason, sizeof fail_reason, "ok");
      ready = true;
@@ -6255,12 +6319,20 @@ jobs:
      pending_del_handles.push_back(handle);
      pthread_mutex_unlock(&del_mtx);
      }
-     void drain_deleted_textures_locked_ctx() {
-     std::vector<unsigned> local;
+     void drain_deleted_textures_locked_ctx(unsigned max_drain = 10u) {
+     unsigned local[16];
+     unsigned n_take = 0u;
      pthread_mutex_lock(&del_mtx);
-     if (!pending_del_handles.empty()) local.swap(pending_del_handles);
+     if (!pending_del_handles.empty()) {
+     const unsigned cap = std::min<unsigned>(max_drain, 16u);
+     while (!pending_del_handles.empty() && n_take < cap) {
+     local[n_take++] = pending_del_handles.back();
+     pending_del_handles.pop_back();
+     }
+     }
      pthread_mutex_unlock(&del_mtx);
-     for (unsigned h : local) {
+     for (unsigned i = 0u; i < n_take; ++i) {
+     const unsigned h = local[i];
      const unsigned sidx = h & 0x3FFu;
      const uint32_t hgen = h >> 10;
      if (sidx > 0u && sidx < MAX_TEX_SLOTS && slots[sidx].gl_tid != 0u && slots[sidx].gen == hgen) {
@@ -6309,6 +6381,7 @@ jobs:
      pthread_mutex_lock(&del_mtx);
      pending_del_handles.clear();
      pthread_mutex_unlock(&del_mtx);
+     room_evict_cursor = 1u;
      if (!ready || !ctx) {
      live_tex_vmem_bytes = 0u;
      live_tex_count = 0u;
@@ -6324,28 +6397,38 @@ jobs:
      if (p_glFinish) p_glFinish();
      clear_gl_errors();
      }
-     bool evict_stale_room_textures() {
-     if (!ready || !ctx || live_tex_vmem_bytes < 65536u) return true;
+     bool evict_stale_room_textures(unsigned max_evict_per_frame = 10u, uint64_t min_idle_scenes = 2ULL) {
+     if (!ready || !ctx || live_tex_vmem_bytes < 196608u) return true;
      flush_pending_readback();
      CtxGuard ctx_guard(*this);
-     drain_deleted_textures_locked_ctx();
-     const uint64_t cutoff = (cur_scene_seq > 1ULL) ? (cur_scene_seq - 1ULL) : 0ULL;
+     const unsigned bud = std::clamp(max_evict_per_frame, 4u, 12u);
+     drain_deleted_textures_locked_ctx(bud);
+     if (live_tex_vmem_bytes < 196608u) return true;
+     const uint64_t cutoff = (cur_scene_seq > min_idle_scenes) ? (cur_scene_seq - min_idle_scenes) : 0ULL;
+     if (cutoff == 0ULL) return true;
      unsigned freed_n = 0u;
      bool more_stale = false;
-     for (unsigned i = 1u; i < MAX_TEX_SLOTS; ++i) {
-     if (slots[i].gl_tid != 0u && slots[i].last_used_scene <= cutoff) {
-     if (freed_n < 64u) {
-     free_slot_locked_ctx(i);
+     unsigned idx = (room_evict_cursor >= 1u && room_evict_cursor < MAX_TEX_SLOTS) ? room_evict_cursor : 1u;
+     for (unsigned step = 0u; step < MAX_TEX_SLOTS - 1u; ++step) {
+     if (slots[idx].gl_tid != 0u && slots[idx].last_used_scene <= cutoff) {
+     if (freed_n < bud && live_tex_vmem_bytes >= 131072u) {
+     free_slot_locked_ctx(idx);
      ++freed_n;
      } else {
-     more_stale = true;
+     if (live_tex_vmem_bytes >= 196608u) more_stale = true;
      break;
      }
      }
+     if (++idx >= MAX_TEX_SLOTS) idx = 1u;
+     }
+     room_evict_cursor = idx;
+     if (!more_stale) {
+     pthread_mutex_lock(&del_mtx);
+     if (!pending_del_handles.empty()) more_stale = true;
+     pthread_mutex_unlock(&del_mtx);
      }
      if (freed_n > 0u) {
-     if (!more_stale && p_glFinish) p_glFinish();
-     else if (p_glFlush) p_glFlush();
+     if (p_glFlush) p_glFlush();
      clear_gl_errors();
      }
      return !more_stale;
@@ -6468,7 +6551,7 @@ jobs:
      const unsigned uh = std::max(8u, base_uh >> ds_shift);
      const size_t unpx = size_t(uw) * size_t(uh);
      const uint32_t need_vmem = est_vmem_bytes(uw, uh, fmt_kind);
-     const bool can_reuse_inplace = (sidx != 0u && slots[sidx].gl_tid != 0u &&
+     bool can_reuse_inplace = (sidx != 0u && slots[sidx].gl_tid != 0u &&
      slots[sidx].uw == uw && slots[sidx].uh == uh &&
      slots[sidx].fmt_kind == fmt_kind && p_glTexSubImage2D != nullptr);
      if (!can_reuse_inplace) {
@@ -6476,12 +6559,7 @@ jobs:
      free_slot_locked_ctx(sidx);
      sidx = 0u;
      }
-     if (cur_scene_seq > 3ULL) {
-     while (live_tex_vmem_bytes + need_vmem > soft_vmem_cap) {
-     if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 3ULL)) break;
-     }
-     }
-     sidx = alloc_slot_index_locked_ctx();
+     sidx = acquire_or_recycle_slot_locked_ctx(uw, uh, fmt_kind, need_vmem, can_reuse_inplace);
      if (sidx == 0u) break;
      }
      const uint32_t* src_px = downsample_ds_texels(ds_texels, pw, ph, uw, uh, has_sem);
@@ -6602,7 +6680,7 @@ jobs:
      ++evicted_n;
      }
      }
-     if (evicted_n > 0u && p_glFinish) p_glFinish();
+     if (evicted_n > 0u && p_glFlush) p_glFlush();
      if (evicted_n == 0u || attempt >= 1u) {
      if (uw <= 8u && uh <= 8u) break;
      ++ds_shift;
@@ -6670,7 +6748,7 @@ jobs:
      flush_pending_readback_locked_ctx();
      drain_deleted_textures_locked_ctx();
      unsigned cur_cap = cfg_vr5_tex_max_dim ? cfg_vr5_tex_max_dim : 512u;
-     if (cur_cap > 256u && live_tex_vmem_bytes > (2u << 20)) cur_cap = 256u;
+     if (cur_cap > 256u && live_tex_vmem_bytes > (11u << 18)) cur_cap = 256u;
      unsigned uw = std::max(8u, std::min(pw, cur_cap));
      unsigned uh = std::max(8u, std::min(ph, cur_cap));
      const unsigned step_x = pw / uw;
@@ -6858,18 +6936,7 @@ jobs:
      slots[sidx].fmt_kind == fmt_kind && p_glTexSubImage2D != nullptr);
      if (!can_reuse) {
      if (sidx != 0u) { free_slot_locked_ctx(sidx); sidx = 0u; }
-     if (cur_scene_seq > 3ULL && (live_tex_vmem_bytes + need_vmem > soft_vmem_cap || live_tex_count >= 384u)) {
-     sidx = recycle_matching_slot_locked_ctx(uw, uh, fmt_kind, cur_scene_seq - 3ULL);
-     if (sidx != 0u) can_reuse = true;
-     }
-     if (!can_reuse) {
-     if (cur_scene_seq > 3ULL) {
-     while (live_tex_vmem_bytes + need_vmem > soft_vmem_cap) {
-     if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 3ULL)) break;
-     }
-     }
-     sidx = alloc_slot_index_locked_ctx();
-     }
+     sidx = acquire_or_recycle_slot_locked_ctx(uw, uh, fmt_kind, need_vmem, can_reuse);
      }
      if (sidx == 0u) break;
      const void* upload_ptr = (fmt_kind <= 3u)
@@ -6946,7 +7013,7 @@ jobs:
      ++evicted_n;
      }
      }
-     if (evicted_n > 0u && p_glFinish) p_glFinish();
+     if (evicted_n > 0u && p_glFlush) p_glFlush();
      if (evicted_n == 0u || oom_try >= 1u) {
      if (uw <= 8u && uh <= 8u) break;
      const unsigned nuw = (uw > 8u) ? (uw >> 1) : 8u;
@@ -7752,7 +7819,7 @@ jobs:
      if (!telemetry_on || tfp) return;
      tfp = std::fopen("/tmp/dsperate_telemetry.log", "w");
      if (tfp) {
-     std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.10 (ROMCTRL PIO Hang Fix + Exact Tight SubCrop Logo Fix + GL TexSlot Reuse + D3D Pass-1 2D Elision + Zero-Cost Telemetry Off) ===\n", tfp);
+     std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.11 (8-12/f Trickle Room Evict + Cart-DMA Transition Frameskip + 48-Scene Animation-Safe Slot Reuse) ===\n", tfp);
      std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:vb:gp:rb|p:d) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n", tfp);
      std::fflush(tfp);
      }
@@ -7838,7 +7905,7 @@ jobs:
      RETRO_API void retro_get_system_info(retro_system_info* info) {
      std::memset(info, 0, sizeof *info);
      info->library_name = "DSperate";
-     info->library_version = "v4.2.0-leapstergs-unified-v59.10-vr5-native-3d";
+     info->library_version = "v4.2.0-leapstergs-unified-v59.11-vr5-native-3d";
      info->valid_extensions = "nds|zip";
      info->need_fullpath = true;
      info->block_extract = true;
@@ -8084,7 +8151,12 @@ jobs:
      } else {
      target_clk9_mul32 = std::min(32u, auto_d3d_mul32 + d3d_u9_boost);
      }
+     const bool d3d_cdma_trans = !d3d_steady_ready || (d3d_load_boost_frames > 0u) || (last_step_cdma >= 4u) || (last_cart_dma_per_f >= 8u);
+     if (d3d_cdma_trans) {
+     eff_fs_mode = (pace_debt_us > 30000) ? SkipMode::Deadline4 : (pace_debt_us > 12000) ? SkipMode::Deadline3 : SkipMode::Deadline2;
+     } else {
      eff_fs_mode = (d3d_use_p4 || (pace_debt_us > 44000 && d3d_avg_frame_us > 24000u)) ? SkipMode::Deadline3 : SkipMode::Deadline2;
+     }
      } else if (gov_in_3d) {
      const unsigned base_3d = (last_xit_per_f > 100u) ? std::max(12u, auto_3d_mul32) : ((last_xit_per_f > 40u) ? std::max(10u, auto_3d_mul32) : auto_3d_mul32);
      target_clk9_mul32 = std::min(18u, base_3d + gov_u9_boost);
@@ -8175,10 +8247,10 @@ jobs:
      if (d3d_p4_hold_pairs > 0u) --d3d_p4_hold_pairs;
      const bool should_skp = (eff_fs_mode == SkipMode::Fixed1 || eff_fs_mode == SkipMode::Fixed2) || (pace_debt_us > 5500);
      if (should_skp) {
-     if (max_skips >= 3u && pace_debt_us > 44000 && d3d_avg_frame_us > 24000u) {
+     if (max_skips >= 3u && ((pace_debt_us > 44000 && d3d_avg_frame_us > 24000u) || ((d3d_load_boost_frames > 0u || last_step_cdma >= 4u) && pace_debt_us > 14000))) {
      d3d_use_p4 = true;
      d3d_p4_hold_pairs = (tot_frames > 720u) ? 16u : 6u;
-     } else if (d3d_use_p4 && d3d_p4_hold_pairs == 0u && ((tot_frames > 720u) ? (d3d_avg_frame_us < 19500u && pace_debt_us < 20000) : (d3d_avg_frame_us < 21400u || pace_debt_us < 26000))) {
+     } else if (d3d_use_p4 && d3d_p4_hold_pairs == 0u && d3d_load_boost_frames == 0u && ((tot_frames > 720u) ? (d3d_avg_frame_us < 19500u && pace_debt_us < 20000) : (d3d_avg_frame_us < 21400u || pace_debt_us < 26000))) {
      d3d_use_p4 = false;
      }
      const int skp_n = (eff_fs_mode == SkipMode::Fixed1) ? 2
@@ -8200,13 +8272,15 @@ jobs:
      }
      }
      } else {
-     d3d_skip_rem = 0; d3d_seen_phases = 0u; d3d_render_run = 0u; last_d3d_skip_tier = 0u;
-     const bool d3d_p0_phase_sync = dual_3d_active && (g_leap_d3d_room_warmup > 0u || d3d_noswap_frames < 4u || d3d_pow_idle_frames < 4u);
-     if (d3d_p0_phase_sync) { want_skip = false; consec_skips = 0u; }
-     else if (eff_fs_mode == SkipMode::Fixed1) want_skip = ((tot_frames & 1u) == 0u);
-     else if (eff_fs_mode == SkipMode::Fixed2) want_skip = ((tot_frames % 3u) != 2u);
-     else if (pace_debt_us > 5500 && consec_skips < max_skips) { want_skip = true; ++consec_skips; }
-     else consec_skips = 0u;
+     d3d_skip_rem = 0; d3d_seen_phases = 0u; d3d_render_run = 0u;
+     const bool d3d_cdma_busy = (d3d_load_boost_frames > 0u) || (last_step_cdma >= 4u) || (last_cart_dma_per_f >= 8u);
+     const bool d3d_p0_phase_sync = dual_3d_active && (g_leap_d3d_room_warmup > 0u) &&
+                                    (d3d_noswap_frames < 4u) && (d3d_pow_idle_frames < 4u) && !d3d_cdma_busy;
+     if (d3d_p0_phase_sync) { want_skip = false; consec_skips = 0u; last_d3d_skip_tier = 0u; }
+     else if (eff_fs_mode == SkipMode::Fixed1) { want_skip = ((tot_frames & 1u) == 0u); last_d3d_skip_tier = want_skip ? 2u : 0u; }
+     else if (eff_fs_mode == SkipMode::Fixed2) { want_skip = ((tot_frames % 3u) != 2u); last_d3d_skip_tier = want_skip ? 4u : 0u; }
+     else if (pace_debt_us > 5500 && consec_skips < max_skips) { want_skip = true; ++consec_skips; last_d3d_skip_tier = (max_skips >= 3u) ? 4u : 2u; }
+     else { consec_skips = 0u; if (!want_skip) last_d3d_skip_tier = 0u; }
      }
      }
      }
@@ -8225,7 +8299,7 @@ jobs:
      nds->gpu.set_screen_visible(1 - shown_fb_idx, false);
      }
      if (dual_3d_active) {
-     nds->gpu.set_frameskip_capture(dual_3d_pair_live_eff && want_skip && skip_cap_on);
+     nds->gpu.set_frameskip_capture(want_skip && skip_cap_on);
      } else {
      nds->gpu.set_frameskip_capture(skip_cap_on && (auto_gov_on || manual_fs_mode != SkipMode::Off));
      }
@@ -8312,6 +8386,7 @@ jobs:
      g_leap_shown_fb_idx = shown_fb_idx;
      g_leap_d3d_1scr_active = d3d_1scr_cull_opt && dual_3d_pair_live_eff && (!want_skip || !g_leap_d3d_skip_geom) && (cfg_layout != LayoutMode::Stacked);
      g_leap_d3d_suppress_p1 = g_leap_d3d_1scr_active && !cur_display_skipped && suppress_d3d_present && (d3d_entry_guard_f == 0u);
+     g_leap_d3d_freeze_3d_load = dual_3d_active && !cur_display_skipped && (d3d_noswap_frames >= 6u) && ((d3d_load_boost_frames > 0u) || (last_step_cdma >= 4u) || (last_cart_dma_per_f >= 8u));
      g_leap_pow_toggled_frame = 0u;
      const bool active_3d_debt = !dual_3d_active && (tot_frames > 30u) && g_leap_skip_3d_geom && (max_skips > 0u) && (pace_debt_us > 5500);
      g_leap_3d_heavy_debt = active_3d_debt && (pace_debt_us > 35000);
@@ -8337,11 +8412,13 @@ jobs:
      g_leap_d3d_skip_geom = false;
      g_leap_d3d_1scr_active = false;
      g_leap_d3d_suppress_p1 = false;
+     g_leap_d3d_freeze_3d_load = false;
      leap_sync_gx_drop_direct_flag(dual_3d_active);
      const unsigned cur_cdma = g_leap_diag_dma_cart;
      const unsigned frame_cdma = (cur_cdma >= prev_frame_cdma) ? (cur_cdma - prev_frame_cdma) : cur_cdma;
      prev_frame_cdma = cur_cdma;
-     if (frame_cdma >= 8u) d3d_load_boost_frames = 12u;
+     last_step_cdma = frame_cdma;
+     if (frame_cdma >= 4u) d3d_load_boost_frames = 12u;
      else if (d3d_load_boost_frames > 0u) --d3d_load_boost_frames;
      if (dual_3d_active) {
      const uint64_t cur_swaps = nds->gpu3d.swap_count();
@@ -8354,17 +8431,20 @@ jobs:
      if (was_paused) {
      if (g_leap_d3d_room_warmup < 2u) g_leap_d3d_room_warmup = 2u;
      d3d_u9_boost = 0u;
+     consec_skips = 0u;
      }
      d3d_noswap_frames = 0u;
      d3d_room_purged = false;
      } else {
      if (d3d_noswap_frames < 1000u) ++d3d_noswap_frames;
+     if (d3d_noswap_frames >= 4u && g_leap_d3d_room_warmup > 0u) g_leap_d3d_room_warmup = 0u;
      }
      if ((d3d_pow_idle_frames >= 4u) || (d3d_noswap_frames >= 4u)) {
-     if (g_leap_d3d_room_warmup < 2u) g_leap_d3d_room_warmup = 2u;
      suppress_d3d_present = false;
-     if (!d3d_room_purged && (d3d_noswap_frames >= 4u || frame_cdma >= 16u)) {
-     d3d_room_purged = g_vr5_3d.evict_stale_room_textures();
+     if (!d3d_room_purged && (d3d_noswap_frames >= 8u || (d3d_noswap_frames >= 4u && frame_cdma >= 16u))) {
+     const unsigned trickle_bud = (frame_cdma > 0u || d3d_load_boost_frames > 0u) ? 8u : 12u;
+     const uint64_t min_age_sc  = (d3d_noswap_frames >= 12u) ? 2ULL : 32ULL;
+     d3d_room_purged = g_vr5_3d.evict_stale_room_textures(trickle_bud, min_age_sc);
      }
      }
      } else {
@@ -8817,15 +8897,15 @@ jobs:
      set(CMAKE_ASM_FLAGS_INIT "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
      set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
      TC_EOF
-     rm -rf /work/build_step59_10
-     cmake -S /work/dsperate_src -B /work/build_step59_10 -G Ninja \
+     rm -rf /work/build_step59_11
+     cmake -S /work/dsperate_src -B /work/build_step59_11 -G Ninja \
        -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
        -DCMAKE_BUILD_TYPE=Release \
        -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
        -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
        -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-       -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_10.log
-     ninja -C /work/build_step59_10 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_10.log
+       -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_11.log
+     ninja -C /work/build_step59_11 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_11.log
      arm-linux-gnueabi-gcc-8 -std=gnu11 \
        -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
        -pthread -fPIC -fvisibility=hidden -O2 -fno-lto -fno-builtin \
@@ -8851,10 +8931,10 @@ jobs:
        -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
        -o /work/dsperate_libretro.so \
        /tmp/libretro_leapstergs.o \
-       /work/build_step59_10/src/core/libdsperate_core.a \
+       /work/build_step59_11/src/core/libdsperate_core.a \
        /tmp/leap_glibc217_shim.o \
        $VER_SCRIPT -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-       -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_10.log
+       -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_11.log
      {
        echo ""
        echo "=== FINAL BINARY AUDIT (PRE-STRIP) ==="
@@ -8900,15 +8980,15 @@ jobs:
        arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
        echo "--- Stripped Binary Size: ---"
        ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-     } >> /work/dsperate_step59_10_audit.txt
+     } >> /work/dsperate_step59_11_audit.txt
      DOCKER_EOF
-  - name: Upload LeapsterGS DSperate Unified Step 59.10 (ROMCTRL PIO Hang Fix + Exact Tight SubCrop Logo Fix + GL TexSlot Reuse + D3D Pass-1 2D Elision + Zero-Cost Telemetry Off) Core + Info + Audit Report
+  - name: Upload LeapsterGS DSperate Unified Step 59.11 (8-12/f Trickle Room Evict + Cart-DMA Transition Frameskip + 48-Scene Animation-Safe Slot Reuse) Core + Info + Audit Report
     if: always()
     uses: actions/upload-artifact@v4
     with:
-      name: dsperate_libretro_leapstergs_unified_step59_10_vr5_native_3d
+      name: dsperate_libretro_leapstergs_unified_step59_11_vr5_native_3d
       path: |
         dsperate_libretro.so
         dsperate_libretro.info
-        dsperate_step59_10_audit.txt
-        build_dsperate_step59_10.log
+        dsperate_step59_11_audit.txt
+        build_dsperate_step59_11.log
