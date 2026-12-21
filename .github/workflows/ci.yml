@@ -1980,7 +1980,7 @@ jobs:
      if math_dres_fld and math_rres_fld:
          drf, rrf = math_dres_fld, math_rres_fld
          div_res_fast_cpp += (
-             f"if (_rca == Cpu::ARM9 && ({wa} == 32u || {wa} == 16u) && (_raddr >= 0x040002A0u && _raddr <= 0x040002AEu)) {{ "
+             f"if (_post240 && _rca == Cpu::ARM9 && ({wa} == 32u || {wa} == 16u) && (_raddr >= 0x040002A0u && _raddr <= 0x040002AEu)) {{ "
              f"if (math.div_pending) {{ const u64 _now = nds_.sched.now(); if (_now >= math.div_ready_at) div_done(); "
              f"else if (nds_.sched.running() == nds_.arm9.get()) {{ const s32 _dc = std::max<s32>(1, static_cast<s32>(((_now < math.div_ready_at ? (math.div_ready_at - _now) : 1ULL) * g_leap_clk9_mul + 31u) >> 5)); "
              f"if (nds_.arm9->hot.cycle_budget > _dc + 2) {{ nds_.arm9->hot.cycle_budget -= _dc; div_done(); }} }} }} "
@@ -3535,7 +3535,8 @@ jobs:
        u32 live = _pre_live;
        u64 _prev_tkey = ~u64{{0}}; (void)_prev_tkey;
        const bool _vr5_skip_sw_ptm = leap_vr5_3d_WantHw();
-       if (!_vr5_skip_sw_ptm && live > 0u) {sw_ptm_fill_loop}"""
+       if (!_vr5_skip_sw_ptm && live > 0u) {sw_ptm_fill_loop}
+       /*LEAP_VR5_PTM_END*/"""
          + r3d_txt[m_ptm_match.end():]
      )
      m_r3d = re.search(r"\bvoid\s+Renderer3D::render\s*\(\s*const\s+Gpu3D\s*&\s*\w+\s*\)\s*\{", r3d_txt)
@@ -3985,9 +3986,9 @@ jobs:
      m_r3d_cur = re.search(r"\bvoid\s+Renderer3D::render\s*\(\s*const\s+Gpu3D\s*&\s*\w+\s*\)\s*\{", r3d_txt)
      assert m_r3d_cur, "Renderer3D::render not found in r3d_txt"
      _, r3d_close_cur = span_block(r3d_txt, m_r3d_cur.end())
-     m_vr5_anchor = re.search(r"(u32\s+live\s*=\s*0\s*;\s*u64\s+_prev_tkey\s*=\s*~u64\{0\}\s*;)", r3d_txt)
+     m_vr5_anchor = re.search(r"/\*LEAP_VR5_PTM_END\*/", r3d_txt)
      assert m_vr5_anchor, "V50 anchor in Renderer3D::render not found"
-     hook_pos = m_vr5_anchor.start()
+     hook_pos = m_vr5_anchor.end()
      assert m_r3d_cur.end() < hook_pos < r3d_close_cur, "u32 live = 0 anchor is outside Renderer3D::render!"
      def advance_past_top_level_init(fn_txt, fn_open, cur_pos, field_pat):
          best = cur_pos
