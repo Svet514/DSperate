@@ -1,4 +1,4 @@
-name: Unified Step 59.13 (Auto Dual-3D Screen-Map Fix + Cycle-Exact Post-Boot MMIO Fast-Path + 2MB Non-Thrashing TexCache + ALSA Mic) - Build DSperate LeapsterGS Core
+name: Unified Step 59.14 (VRAMCNT Scene-Load VMEM Purge + Full-Res Sync OOM Recovery + Scanline-88 D3D Phase Lock + ALSA Mic) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step59-13-vr5-native-3d-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step59-14-vr5-native-3d-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
   steps:
   - name: Clone Upstream DSperate & dsperate-lr
     run: |
-     rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_13_audit.txt build_dsperate_step59_13.log
+     rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_14_audit.txt build_dsperate_step59_14.log
      git clone https://github.com/beebono/DSperate.git dsperate_src
      git -C dsperate_src checkout 6e87946d10732cd6d56b6399bdf4d53029086b42
      git -C dsperate_src submodule update --init --recursive --depth 1
@@ -27,7 +27,7 @@ jobs:
        git -C dsperate_src log -1 --format="%H (%ci) %s"
        echo -n "thwonp/dsperate-lr: "
        git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-     } > dsperate_step59_13_audit.txt
+     } > dsperate_step59_14_audit.txt
   - name: Generate dsperate_libretro.info
     run: |
      cat << 'INFO_EOF' > dsperate_libretro.info
@@ -42,7 +42,7 @@ jobs:
      database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
      license = "GPLv3+"
      permissions = "dynarec_optional"
-     display_version = "v4.2.0-leapstergs-unified-v59.13-vr5-native-3d"
+     display_version = "v4.2.0-leapstergs-unified-v59.14-vr5-native-3d"
      supports_no_game = "false"
      firmware_count = 3
      firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -55,11 +55,11 @@ jobs:
      firmware2_path = "firmware.bin"
      firmware2_opt = "true"
      INFO_EOF
-  - name: Patch DSperate Core (Unified Step 59.13 - Auto Dual-3D Screen-Map Fix + Cycle-Exact Post-Boot MMIO Fast-Path + 2MB Non-Thrashing TexCache + ALSA Mic)
+  - name: Patch DSperate Core (Unified Step 59.14 - VRAMCNT Scene-Load VMEM Purge + Full-Res Sync OOM Recovery + Scanline-88 D3D Phase Lock + ALSA Mic)
     run: |
      python3 - << 'PYEOF'
      import os, re
-     audit = open("dsperate_step59_13_audit.txt", "a", encoding="utf-8")
+     audit = open("dsperate_step59_14_audit.txt", "a", encoding="utf-8")
      def log_patch(msg):
          print(msg)
          audit.write(msg + "\n")
@@ -286,6 +286,7 @@ jobs:
                 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_vr5_diag_acq_direct;\n'
                 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_vr5_diag_acq_lookup;\n'
                 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_vr5_diag_acq_fail;\n'
+               'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_vr5_subcache_gen;\n'
                 '#include <unordered_map>\n'
                 'extern "C" __attribute__((visibility("hidden"))) void leap_vr5_3d_QueueDeleteTex(unsigned handle);\n'
                 'extern "C" __attribute__((visibility("hidden"))) unsigned leap_vr5_3d_GetLiveTexCount();\n'
@@ -386,6 +387,7 @@ jobs:
          "};\n"
          "std::unordered_map<uint64_t, LeapVr5SubCacheEntry> g_vr5_sub_cache;\n"
          "uint64_t g_vr5_sub_last_sweep = ~uint64_t{0};\n"
+         "unsigned g_vr5_sub_seen_gen = 0u;\n"
          "} // namespace\n"
          "static inline uint64_t leap_vr5_hash_vram(uint64_t h, const void* ptr, size_t nbytes) noexcept {\n"
          "  if (!ptr || nbytes == 0u) return h;\n"
@@ -422,14 +424,19 @@ jobs:
          "  if (crop_y >= height) crop_y = 0u;\n"
          "  if (crop_w == 0u || crop_x + crop_w > width) crop_w = width - crop_x;\n"
          "  if (crop_h == 0u || crop_y + crop_h > height) crop_h = height - crop_y;\n"
+         "  if (g_vr5_sub_seen_gen != g_leap_vr5_subcache_gen) {\n"
+         "    g_vr5_sub_seen_gen = g_leap_vr5_subcache_gen;\n"
+         "    g_vr5_sub_cache.clear();\n"
+         "    g_vr5_sub_last_sweep = ~uint64_t{0};\n"
+         "  }\n"
          "  if (g_vr5_sub_last_sweep != frame_) {\n"
          "    g_vr5_sub_last_sweep = frame_;\n"
          "    if (g_vr5_sub_cache.size() > 288u && ((frame_ & 7ULL) == 0ULL || g_vr5_sub_cache.size() > 448u)) {\n"
          "      const uint64_t stale_age = (g_vr5_sub_cache.size() > 448u) ? 180ULL : 360ULL;\n"
          "      unsigned swept = 0u;\n"
-         "      for (auto it = g_vr5_sub_cache.begin(); it != g_vr5_sub_cache.end() && swept < 8u; ) {\n"
+         "      for (auto it = g_vr5_sub_cache.begin(); it != g_vr5_sub_cache.end() && swept < 12u; ) {\n"
          "        if (frame_ > it->second.last_used_frame + stale_age) {\n"
-         "          if (it->second.vr5_tex_id != 0u) leap_vr5_3d_QueueDeleteTex(it->second.vr5_tex_id);\n"
+         "          // V59.14: Keep VR5 GL texture bucket warm for glTexSubImage2D reuse instead of fragmenting VMEM\n"
          "          it = g_vr5_sub_cache.erase(it);\n"
          "          ++swept;\n"
          "        } else { ++it; }\n"
@@ -1867,6 +1874,7 @@ jobs:
          "extern \"C\" __attribute__((visibility(\"hidden\"))) unsigned g_leap_dispcap_seen;\n"
          "extern \"C\" __attribute__((visibility(\"hidden\"))) unsigned g_leap_pow_swap_cnt;\n"
          "extern \"C\" __attribute__((visibility(\"hidden\"))) unsigned g_leap_pow_toggled_frame;\n"
+         "extern \"C\" __attribute__((visibility(\"hidden\"))) unsigned g_leap_vr5_vram_unmap_events;\n"
          "extern \"C\" __attribute__((visibility(\"hidden\"))) unsigned g_leap_hb_dma_mask;\n"
          "extern \"C\" __attribute__((visibility(\"hidden\"))) unsigned g_leap_hb_dma_crit_mask;\n"
          "extern \"C\" __attribute__((visibility(\"hidden\"))) bool g_leap_cart_burst;\n"
@@ -1927,6 +1935,20 @@ jobs:
          "    g_leap_hb_dma_crit_mask &= ~(1u << ch);\n"
          "  }\n"
          "}\n"
+         "static uint8_t g_leap_vramcnt_abcd[4] = {};\n"
+         "static inline void leap_track_vramcnt_abcd(ds::u32 addr, ds::u32 w, ds::u32 val) {\n"
+         "  const ds::u32 nb = (w >= 32u) ? 4u : ((w >= 16u) ? 2u : 1u);\n"
+         "  for (ds::u32 bi = 0u; bi < nb; ++bi) {\n"
+         "    const ds::u32 a = addr + bi;\n"
+         "    if (a >= 0x04000240u && a <= 0x04000243u) {\n"
+         "      const ds::u32 idx = a - 0x04000240u;\n"
+         "      const uint8_t nb8 = static_cast<uint8_t>((val >> (bi << 3)) & 0xFFu);\n"
+         "      const uint8_t ob8 = g_leap_vramcnt_abcd[idx];\n"
+         "      g_leap_vramcnt_abcd[idx] = nb8;\n"
+         "      if ((ob8 & 0x87u) == 0x83u && (nb8 & 0x87u) != 0x83u) ++g_leap_vr5_vram_unmap_events;\n"
+         "    }\n"
+         "  }\n"
+         "}\n"
          "static inline void leap_track_arm9_hdma(ds::u32 addr, ds::u32 w, ds::u32 val) {\n"
          "  if (addr < 0x040000B4u || addr >= 0x040000E0u) return;\n"
          "  const ds::u32 idx = (addr - 0x040000B0u) >> 2, ch = kIoDmaCh[idx], rem = kIoDmaRem[idx] + (addr & 3u);\n"
@@ -1975,7 +1997,7 @@ jobs:
              f"if (_raddr == 0x04000134u && ({wa} == 16u || {wa} == 8u || (_post240 && {wa} == 32u && _rca == Cpu::ARM9))) {{ ++g_leap_diag_io_fast; return ({wa} == 8u) ? (u32(rcnt) & 0xFFu) : u32(rcnt); }}\n               "
          )
      else:
-         rcnt_fast_r = ""
+         rcnt_fast_r = f"if (_post240 && (_raddr & ~3u) == 0x04000134u) {{ ++g_leap_diag_io_fast; return read_inner(_rca, _raddr, {wa}); }}\n               "
      div_res_fast_cpp = exmem_fast_r + div_in_fast_cpp + sqrt_param_fast_cpp
      if math_dres_fld and math_rres_fld:
          drf, rrf = math_dres_fld, math_rres_fld
@@ -2004,6 +2026,7 @@ jobs:
          gpu_fast_p10 = ""
      spu_fast_r = (f"if (_post240 && _rca == Cpu::ARM7 && (_raddr - 0x04000400u) < 0x120u) {{ ++g_leap_diag_io_fast; return nds_.spu.read(_raddr, {wa}); }}\n          " if has_spu_read_2 else "")
      spidata_fast_r = (
+         f"if (_post240 && (_raddr & ~3u) == 0x040001A0u) {{ ++g_leap_diag_io_fast; return read_inner(_rca, _raddr, {wa}); }}\n              "
          f"if (_post240 && _rca == Cpu::ARM7 && _raddr == 0x040001C2u && ({wa} == 16u || {wa} == 8u)) {{ ++g_leap_diag_io_fast; return read_inner(_rca, _raddr, {wa}); }}\n              "
      )
      romctrl_fast_r = ""
@@ -2188,6 +2211,8 @@ jobs:
        {ime_fast_w}if ({wc_cpu} == Cpu::ARM9) {{
          if ({wc_addr} >= 0x040000B4u && {wc_addr} < 0x040000E0u)
            leap_track_arm9_hdma({wc_addr}, {wc_w}, {wc_val});
+         else if ({wc_addr} >= 0x04000240u && {wc_addr} <= 0x04000243u)
+           leap_track_vramcnt_abcd({wc_addr}, {wc_w}, {wc_val});
          else if (nds_.frame_count > 12u) {{
            if (({wc_addr} == 0x04000064u && {wc_w} == 32u && ({wc_val} & 0x80000000u) != 0u) ||
                ({wc_addr} == 0x04000066u && {wc_w} == 16u && ({wc_val} & 0x8000u) != 0u) ||
@@ -2719,6 +2744,13 @@ jobs:
          'extern "C" __attribute__((visibility("hidden"))) bool g_leap_r3d_check_line0;\n'
          'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_last_r3d_pow15;\n'
          'extern "C" __attribute__((visibility("hidden"))) bool g_leap_pow_flips_after_214;\n'
+         'extern "C" __attribute__((visibility("hidden"))) bool g_leap_d3d_deadline_rescue;\n'
+         'extern "C" __attribute__((visibility("hidden"))) bool g_leap_gx_swap50_seen;\n'
+         'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_clk9_mul;\n'
+         'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_clk9_recip;\n'
+         'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_base_clk9_mul;\n'
+         'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_base_clk9_recip;\n'
+         'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_d3d_rescues;\n'
          'extern "C" __attribute__((visibility("hidden"))) bool g_leap_d3d_1scr_active;\n'
          'extern "C" __attribute__((visibility("hidden"))) bool g_leap_d3d_suppress_p1;\n'
          'extern "C" __attribute__((visibility("hidden"))) int g_leap_last_e0_scr;\n'
@@ -2732,7 +2764,7 @@ jobs:
          'extern "C" __attribute__((visibility("hidden"))) bool g_leap_telemetry_on;\n'
          'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_2d_frames;\n'
          'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_prof_2d_frames;\n'
-         'namespace { bool g_leap_sample_2d_cur = false; }\n'
+         'namespace { bool g_leap_sample_2d_cur = false; unsigned g_leap_pow214_diff_streak = 0u; }\n'
          'extern "C" __attribute__((visibility("hidden"))) unsigned long long g_leap_diag_r3d_us;\n'
          'extern "C" __attribute__((visibility("hidden"))) unsigned long long g_leap_diag_2d_us;\n'
          'static inline unsigned long long leap_2d_now_us() { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (unsigned long long)ts.tv_sec * 1000000ULL + (unsigned long long)ts.tv_nsec / 1000ULL; }\n'
@@ -2818,7 +2850,12 @@ jobs:
      s0, s1, hb_args = hb_call
      _, _, vbs_args  = vbs_ohb
      rep = f"if ({coal_c}) {{ hblank_done_ = true; if (line_ >= SCREEN_H) {{ engine[0].latch(Engine2D::L_PREDRAW, line_, false); engine[1].latch(Engine2D::L_PREDRAW, line_, false); engine[0].latch(Engine2D::L_POSTDRAW, line_, false); engine[1].latch(Engine2D::L_POSTDRAW, line_, false); }} nds_.sched.schedule(EventId::VBlank_Scanline, ({hb_args[1]}) - HBLANK_START + 4260u, {', '.join(vbs_args[2:])}); }} else {oss_b[s0:s1]}"
-     gpuc_txt = gpuc_txt[:m_oss.end()] + oss_b[:s0] + rep + oss_b[s1:] + gpuc_txt[oss_e:]
+     oss_rescue = (
+         "\n  if (__builtin_expect(g_leap_d3d_deadline_rescue, 0) && nds_.sched.running() == nullptr) {"
+         " if (line_ >= 88u && line_ < 192u && !g_leap_gx_swap50_seen) { if (g_leap_clk9_mul < 36u) { g_leap_clk9_mul = 36u; g_leap_clk9_recip = 58255u; ++g_leap_diag_d3d_rescues; } }"
+         " else if (g_leap_clk9_mul != g_leap_base_clk9_mul) { g_leap_clk9_mul = g_leap_base_clk9_mul; g_leap_clk9_recip = g_leap_base_clk9_recip; } }\n"
+     )
+     gpuc_txt = gpuc_txt[:m_oss.end()] + oss_rescue + oss_b[:s0] + rep + oss_b[s1:] + gpuc_txt[oss_e:]
      m_pstore = re.search(r"\bvoid\s+Gpu::palette_store\s*\(\s*Cpu(?:\s+\w+)?\s*(?:/\*.*?\*/\s*)?,\s*u32\s+(\w+)\s*,\s*(?:u32|int|unsigned)\s+(\w+)\s*,\s*u32\s+(\w+)\s*\)\s*\{", gpuc_txt)
      assert m_pstore
      ps_a, ps_w, ps_v = m_pstore.group(1), m_pstore.group(2), m_pstore.group(3)
@@ -2857,7 +2894,11 @@ jobs:
      assert m_ohb2
      ohb_tmr = (
          "\n  if (line_ == 0u) { "
-         "if (g_leap_r3d_check_line0) { g_leap_pow_flips_after_214 = (((nds_.io.powcnt1 >> 15) & 1u) != g_leap_last_r3d_pow15); g_leap_r3d_check_line0 = false; } "
+         "if (g_leap_r3d_check_line0) { "
+         "const bool _flp_now = (((nds_.io.powcnt1 >> 15) & 1u) != g_leap_last_r3d_pow15); "
+         "if (_flp_now != g_leap_pow_flips_after_214) { if (++g_leap_pow214_diff_streak >= 4u) { g_leap_pow_flips_after_214 = _flp_now; g_leap_pow214_diff_streak = 0u; } } "
+         "else { g_leap_pow214_diff_streak = 0u; } "
+         "g_leap_r3d_check_line0 = false; } "
          "if (!skip_frame_) { "
          "const unsigned _f2d = g_leap_diag_2d_frames++; "
          "g_leap_sample_2d_cur = g_leap_telemetry_on && ((_f2d & 6u) < 2u); "
@@ -3145,6 +3186,12 @@ jobs:
      extern "C" LEAP_HIDDEN bool g_leap_3d_heavy_debt;
      extern "C" LEAP_HIDDEN bool g_leap_d3d_skip_geom;
      extern "C" LEAP_HIDDEN bool g_leap_d3d_freeze_3d_load;
+     extern "C" LEAP_HIDDEN bool g_leap_d3d_deadline_rescue;
+     extern "C" LEAP_HIDDEN bool g_leap_gx_swap50_seen;
+     extern "C" LEAP_HIDDEN unsigned g_leap_clk9_mul;
+     extern "C" LEAP_HIDDEN unsigned g_leap_clk9_recip;
+     extern "C" LEAP_HIDDEN unsigned g_leap_base_clk9_mul;
+     extern "C" LEAP_HIDDEN unsigned g_leap_base_clk9_recip;
      extern "C" LEAP_HIDDEN unsigned g_leap_d3d_room_warmup;
      extern "C" LEAP_HIDDEN bool g_leap_prof_sample;
      extern "C" LEAP_HIDDEN bool g_leap_allow_3d_fx;
@@ -3187,7 +3234,7 @@ jobs:
      extern "C" LEAP_HIDDEN void leap_3d_reset_state() {
        g_drop_cur_scene = false; g_d3d_fast_drain = false; g_cull_rem = 0u; g_prev_vb_swaps = 0u;
        g_noswap_vblanks = 100u; g_sub60_streak = 0u; g_sync_skips = 0u; g_gx_mtx_read_guard = 0u;
-       g_leap_last_swap_culled = false; g_leap_d3d_room_warmup = 0u; g_leap_gx_drop_direct_ports = false;
+       g_leap_last_swap_culled = false; g_leap_d3d_room_warmup = 0u; g_leap_gx_drop_direct_ports = false; g_leap_gx_swap50_seen = false;
      }
      '''
      g3d_txt = g3d_decls + g3d_raw
@@ -3225,11 +3272,20 @@ jobs:
      }
      '''
      _, da_close = span_block(g3d_txt, m_da.end())
-     g3d_txt = g3d_txt[:m_da.end()] + "\n  if (cmd_n_ >= 16u) g_leap_3d_active_frame = 1u;\n  LeapGxTimer _lgx_da;\n" + g3d_txt[m_da.end():da_close + 1] + "\n" + g3d_bulk_impl + g3d_txt[da_close + 1:]
+     da_swap_guard = (
+         "\n  if (cmd_n_ >= 16u) g_leap_3d_active_frame = 1u;\n"
+         "  LeapGxTimer _lgx_da;\n"
+         "  struct _LeapDrainSwapChk { Gpu3D* s; ~_LeapDrainSwapChk() { "
+         "if (!g_leap_gx_swap50_seen && s->cmd_n_ > 0u) { const u8* _cl = s->cmd_log_.get(); "
+         "for (u32 _k = 0; _k < s->cmd_n_; ++_k) { if (_cl[_k] == 0x50u) { g_leap_gx_swap50_seen = true; break; } } } } } _ldsc{this};\n"
+     )
+     g3d_txt = g3d_txt[:m_da.end()] + da_swap_guard + g3d_txt[m_da.end():da_close + 1] + "\n" + g3d_bulk_impl + g3d_txt[da_close + 1:]
      m_fin = re.search(r"\bvoid\s+Gpu3D::finalise_list\s*\(\s*\)\s*\{", g3d_txt)
      assert m_fin
      fin_guard = """
        g_leap_d3d_freeze_3d_load = false;
+       g_leap_gx_swap50_seen = true;
+       if (g_leap_d3d_deadline_rescue && g_leap_clk9_mul != g_leap_base_clk9_mul && nds_.sched.running() == nullptr) { g_leap_clk9_mul = g_leap_base_clk9_mul; g_leap_clk9_recip = g_leap_base_clk9_recip; }
        if (g_leap_d3d_room_warmup > 0u) {
          --g_leap_d3d_room_warmup;
          g_d3d_fast_drain = false;
@@ -3293,6 +3349,13 @@ jobs:
          Gpu3D* self;
          ~LeapGxVblankGuard() {
            g_d3d_fast_drain = false;
+           bool _rem_swap50 = false;
+           if (self->geometry_on_ && self->cmd_n_ > 0u) {
+             const u8* _cl2 = self->cmd_log_.get();
+             for (u32 _j = 0; _j < self->cmd_n_; ++_j) { if (_cl2[_j] == 0x50u) { _rem_swap50 = true; break; } }
+           }
+           g_leap_gx_swap50_seen = _rem_swap50;
+           if (g_leap_d3d_deadline_rescue && g_leap_clk9_mul != g_leap_base_clk9_mul && self->nds_.sched.running() == nullptr) { g_leap_clk9_mul = g_leap_base_clk9_mul; g_leap_clk9_recip = g_leap_base_clk9_recip; }
            const ds::u64 cur_sw = self->swap_count();
            if (cur_sw < g_prev_vb_swaps) { leap_3d_reset_state(); g_prev_vb_swaps = cur_sw; return; }
            const bool swapped_now = (cur_sw > g_prev_vb_swaps);
@@ -3516,9 +3579,9 @@ jobs:
          g_leap_last_r3d_pow15 = _cur_p15_e;
          g_leap_r3d_check_line0 = true;
          const unsigned _eff_p15_e = _cur_p15_e ^ (g_leap_pow_flips_after_214 ? 1u : 0u);
-         const int _tgt_fb_e = _eff_p15_e ? 0 : 1;
-         g_leap_d3d_fb_polys[_tgt_fb_e] = _pre_live;
-         g_leap_d3d_fb_seen_mask |= (1u << _tgt_fb_e);
+         const int _tgt_fb_e = _eff_p15_e ? g_leap_top_fb_idx : g_leap_btm_fb_idx;
+         g_leap_d3d_fb_polys[_eff_p15_e ? 0 : 1] = _pre_live;
+         g_leap_d3d_fb_seen_mask |= (1u << (_eff_p15_e ? 0 : 1));
          if (__builtin_expect(g_leap_d3d_1scr_active, 1)) {{
            if (_tgt_fb_e != g_leap_shown_fb_idx) {{
              ++g_leap_gx_cull_count;
@@ -4733,6 +4796,13 @@ jobs:
      LEAP_HIDDEN unsigned g_leap_vr5_diag_nonwhite_px = 0;
      LEAP_HIDDEN unsigned g_leap_vr5_diag_oom_rec = 0;
      LEAP_HIDDEN unsigned g_leap_vr5_diag_gl_err = 0;
+     LEAP_HIDDEN unsigned g_leap_vr5_subcache_gen = 1u;
+     LEAP_HIDDEN unsigned g_leap_vr5_vram_unmap_events = 0u;
+     LEAP_HIDDEN unsigned g_leap_base_clk9_mul = 32u;
+     LEAP_HIDDEN unsigned g_leap_base_clk9_recip = 65536u;
+     LEAP_HIDDEN bool g_leap_d3d_deadline_rescue = false;
+     LEAP_HIDDEN bool g_leap_gx_swap50_seen = false;
+     LEAP_HIDDEN unsigned g_leap_diag_d3d_rescues = 0u;
      LEAP_HIDDEN bool g_leap_skip_3d_geom = true;
      LEAP_HIDDEN bool g_leap_sync_3d_skip = false;
      LEAP_HIDDEN bool g_leap_gov_in_3d = false;
@@ -4941,9 +5011,7 @@ jobs:
      Vr53DMode cfg_vr5_3d_mode = Vr53DMode::Vr5Hw3D;
      unsigned cfg_vr5_tex_max_dim = 256u;
      bool d3d_1scr_cull_opt = true;
-     bool d3d_auto_swap_opt = true;
-     bool auto_d3d_swap = false;
-     unsigned d3d_inv_streak = 0u, d3d_norm_streak = 0u;
+     unsigned prev_vram_unmap_events = 0u, vram_unmap_hold_frames = 0u;
      unsigned vr5_init_ms_logged = 0u;
      bool vr5_init_logged_to_tfp = false;
      bool auto_peek_top_on = true;
@@ -5321,6 +5389,7 @@ jobs:
      g_leap_vr5_diag_polys = g_leap_vr5_diag_tfmt_nz = g_leap_vr5_diag_tf_ok = g_leap_vr5_diag_tf_fb = g_leap_vr5_diag_tid_ok = 0;
      g_leap_vr5_diag_acq_calls = g_leap_vr5_diag_acq_direct = g_leap_vr5_diag_acq_lookup = g_leap_vr5_diag_acq_fail = 0;
      g_leap_vr5_diag_uploads = g_leap_vr5_diag_nonwhite_px = g_leap_vr5_diag_oom_rec = 0;
+     g_leap_diag_d3d_rescues = 0u;
      prev_frame_cdma = 0u;
      last_step_cdma = 0u;
      u9_probe_cyc0 = u9_probe_cap0 = 0ULL;
@@ -5330,7 +5399,8 @@ jobs:
      g_leap_dual_3d_guard = g_leap_dispcap_seen = g_leap_pow_swap_cnt = g_leap_pow_toggled_frame = g_leap_d3d_room_warmup = 0u;
      g_leap_d3d_1scr_active = false; g_leap_d3d_suppress_p1 = false; g_leap_d3d_freeze_3d_load = false; g_leap_last_e0_scr = -1; g_leap_r3d_check_line0 = false; g_leap_last_r3d_pow15 = 0u; g_leap_pow_flips_after_214 = false;
      g_leap_d3d_fb_polys[0] = g_leap_d3d_fb_polys[1] = 0u; g_leap_d3d_fb_seen_mask = 0u;
-     auto_d3d_swap = false; d3d_inv_streak = d3d_norm_streak = 0u;
+     g_leap_d3d_deadline_rescue = false; g_leap_gx_swap50_seen = false;
+     g_leap_vr5_vram_unmap_events = prev_vram_unmap_events = vram_unmap_hold_frames = 0u;
      d3d_room_purged = false;
      g_leap_hb_dma_mask = g_leap_hb_dma_crit_mask = g_leap_spu_active_shift = 0u;
      dual_single_streak = d3d_seen_phases = d3d_render_run = 0u;
@@ -5707,9 +5777,10 @@ jobs:
      static constexpr unsigned V_GL_DEPTH_ATTACHMENT = 0x8D00;
      static constexpr unsigned V_GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
      static constexpr unsigned MAX_TEX_SLOTS = 512u;
-     static constexpr uint32_t DEFAULT_SOFT_VMEM_CAP = 3670016u; // 3.50 MB (3584 KB) VR5 texture VMEM budget (keeps active animation cycles resident)
-     static constexpr uint64_t ANIM_PROTECT_SCENES = 48ULL;
-     static constexpr uint64_t WARM_PROTECT_SCENES = 16ULL;
+     static constexpr uint32_t DEFAULT_SOFT_VMEM_CAP = 2359296u; // 2.25 MB (2304 KB) VR5 VMEM budget (stays below /dev/vmem fragmentation wall)
+     static constexpr uint32_t REUSE_PREFER_VMEM_BYTES = 1048576u; // Above 1.0 MB, prefer glTexSubImage2D in-place reuse over new glTexImage2D
+     static constexpr uint64_t ANIM_PROTECT_SCENES = 16ULL;
+     static constexpr uint64_t WARM_PROTECT_SCENES = 6ULL;
      struct Vr5TexSlot {
      unsigned gl_tid = 0u;
      uint32_t gen = 1u;
@@ -6017,9 +6088,17 @@ jobs:
      }
      unsigned acquire_or_recycle_slot_locked_ctx(unsigned uw, unsigned uh, uint8_t fmt_kind, uint32_t need_vmem, bool& out_reused) {
      out_reused = false;
-     if (live_tex_vmem_bytes + need_vmem <= soft_vmem_cap && live_tex_count < 448u) {
+     // V59.14: Once >=1.0 MB or >=48 slots are resident, always try zero-fragmentation glTexSubImage2D bucket reuse first!
+     if ((live_tex_vmem_bytes >= REUSE_PREFER_VMEM_BYTES || live_tex_count >= 48u) && cur_scene_seq > ANIM_PROTECT_SCENES) {
+     if (const unsigned r0 = recycle_matching_slot_locked_ctx(uw, uh, fmt_kind, cur_scene_seq - ANIM_PROTECT_SCENES); r0 != 0u) {
+     out_reused = true;
+     return r0;
+     }
+     }
+     if (live_tex_vmem_bytes + need_vmem <= soft_vmem_cap && live_tex_count < 384u) {
      if (const unsigned f = find_free_slot_index_locked_ctx(); f != 0u) return f;
      }
+     unsigned ev_total = 0u;
      if (cur_scene_seq > ANIM_PROTECT_SCENES) {
      const uint64_t stale_sc = cur_scene_seq - ANIM_PROTECT_SCENES;
      if (const unsigned r = recycle_matching_slot_locked_ctx(uw, uh, fmt_kind, stale_sc); r != 0u) {
@@ -6029,35 +6108,38 @@ jobs:
      unsigned ev_cnt = 0u;
      while ((live_tex_vmem_bytes + need_vmem > soft_vmem_cap || live_tex_count >= MAX_TEX_SLOTS - 1u) && ev_cnt < 12u) {
      if (!evict_oldest_slot_locked_ctx(stale_sc)) break;
-     ++ev_cnt;
+     ++ev_cnt; ++ev_total;
      }
      }
-     if (live_tex_vmem_bytes + need_vmem <= soft_vmem_cap) {
-     if (const unsigned f = find_free_slot_index_locked_ctx(); f != 0u) return f;
-     }
-     if (cur_scene_seq > WARM_PROTECT_SCENES) {
+     if (cur_scene_seq > WARM_PROTECT_SCENES && (live_tex_vmem_bytes + need_vmem > soft_vmem_cap || live_tex_count >= 384u)) {
      const uint64_t warm_sc = cur_scene_seq - WARM_PROTECT_SCENES;
      if (const unsigned r = recycle_matching_slot_locked_ctx(uw, uh, fmt_kind, warm_sc); r != 0u) {
+     if (ev_total > 0u && p_glFlush) p_glFlush();
      out_reused = true;
      return r;
      }
      unsigned ev_cnt = 0u;
      while ((live_tex_vmem_bytes + need_vmem > soft_vmem_cap || live_tex_count >= MAX_TEX_SLOTS - 1u) && ev_cnt < 12u) {
      if (!evict_oldest_slot_locked_ctx(warm_sc)) break;
-     ++ev_cnt;
+     ++ev_cnt; ++ev_total;
      }
      }
-     if (live_tex_vmem_bytes + need_vmem > soft_vmem_cap && cur_scene_seq > 6ULL) {
-     const uint64_t last_sc = cur_scene_seq - 6ULL;
+     if (live_tex_vmem_bytes + need_vmem > soft_vmem_cap && cur_scene_seq > 4ULL) {
+     const uint64_t last_sc = cur_scene_seq - 4ULL;
      if (const unsigned r = recycle_matching_slot_locked_ctx(uw, uh, fmt_kind, last_sc); r != 0u) {
+     if (ev_total > 0u && p_glFlush) p_glFlush();
      out_reused = true;
      return r;
      }
      unsigned ev_cnt = 0u;
      while (live_tex_vmem_bytes + need_vmem > soft_vmem_cap && ev_cnt < 8u) {
      if (!evict_oldest_slot_locked_ctx(last_sc)) break;
-     ++ev_cnt;
+     ++ev_cnt; ++ev_total;
      }
+     }
+     if (ev_total > 0u && p_glFlush) p_glFlush();
+     if (live_tex_vmem_bytes + need_vmem <= soft_vmem_cap) {
+     if (const unsigned f = find_free_slot_index_locked_ctx(); f != 0u) return f;
      }
      return alloc_slot_index_locked_ctx();
      }
@@ -6649,6 +6731,7 @@ jobs:
      finish_deferred_ctx_restore();
      }
      void purge_all_scene_textures() {
+     ++g_leap_vr5_subcache_gen;
      flush_pending_readback();
      pthread_mutex_lock(&del_mtx);
      pending_del_handles.clear();
@@ -6940,24 +7023,38 @@ jobs:
      clear_gl_errors();
      if (ge == V_GL_OUT_OF_MEMORY) {
      ++g_leap_vr5_diag_oom_rec;
-     const uint64_t safe_sc = (cur_scene_seq > 2ULL) ? (cur_scene_seq - 2ULL) : ((cur_scene_seq > 0ULL) ? (cur_scene_seq - 1ULL) : 0ULL);
+     const uint64_t safe_sc = (cur_scene_seq > 4ULL) ? (cur_scene_seq - 4ULL) : ((cur_scene_seq > 1ULL) ? (cur_scene_seq - 1ULL) : 0ULL);
+     if (const unsigned r_oom = recycle_matching_slot_locked_ctx(uw, uh, fmt_kind, safe_sc); r_oom != 0u) {
+     sidx = r_oom;
+     continue;
+     }
      unsigned evicted_n = 0u;
-     for (int ev = 0; ev < 32; ++ev) {
+     const int ev_bud = (attempt == 0u) ? 16 : 32;
+     for (int ev = 0; ev < ev_bud; ++ev) {
      if (!evict_oldest_slot_locked_ctx(safe_sc)) break;
      ++evicted_n;
      }
-     if (evicted_n == 0u && cur_scene_seq > 1ULL) {
+     if (evicted_n == 0u && cur_scene_seq > 2ULL) {
+     for (int ev = 0; ev < 16; ++ev) {
+     if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 2ULL)) break;
+     ++evicted_n;
+     }
+     }
+     if (evicted_n == 0u && attempt >= 2u && cur_scene_seq > 1ULL) {
      for (int ev = 0; ev < 16; ++ev) {
      if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 1ULL)) break;
      ++evicted_n;
      }
      }
-     if (evicted_n > 0u && p_glFlush) p_glFlush();
-     if (evicted_n == 0u || attempt >= 1u) {
-     if (uw <= 8u && uh <= 8u) break;
-     ++ds_shift;
+     if (live_tex_vmem_bytes < soft_vmem_cap) {
+     soft_vmem_cap = std::max<uint32_t>(1441792u, live_tex_vmem_bytes);
      }
+     // V59.14: Synchronous glFinish() forces libvr5.so to coalesce freed /dev/vmem blocks so full-res retry succeeds without 64px blur!
+     if (p_glFinish) p_glFinish();
+     else if (p_glFlush) p_glFlush();
+     clear_gl_errors();
      sidx = 0u;
+     if (evicted_n == 0u && attempt >= 1u) break;
      continue;
      }
      g_leap_vr5_diag_gl_err = ge;
@@ -7273,42 +7370,37 @@ jobs:
      break;
      }
      ++g_leap_vr5_diag_oom_rec;
-     const uint64_t safe_sc = (cur_scene_seq > 2ULL) ? (cur_scene_seq - 2ULL) : ((cur_scene_seq > 0ULL) ? (cur_scene_seq - 1ULL) : 0ULL);
+     const uint64_t safe_sc = (cur_scene_seq > 4ULL) ? (cur_scene_seq - 4ULL) : ((cur_scene_seq > 1ULL) ? (cur_scene_seq - 1ULL) : 0ULL);
+     if (const unsigned r_oom = recycle_matching_slot_locked_ctx(uw, uh, fmt_kind, safe_sc); r_oom != 0u) {
+     sidx = r_oom;
+     continue;
+     }
      unsigned evicted_n = 0u;
-     for (int ev = 0; ev < 48; ++ev) {
+     const int ev_bud = (oom_try == 0u) ? 16 : 32;
+     for (int ev = 0; ev < ev_bud; ++ev) {
      if (!evict_oldest_slot_locked_ctx(safe_sc)) break;
      ++evicted_n;
      }
-     if (evicted_n == 0u && cur_scene_seq > 1ULL) {
-     for (int ev = 0; ev < 24; ++ev) {
+     if (evicted_n == 0u && cur_scene_seq > 2ULL) {
+     for (int ev = 0; ev < 16; ++ev) {
+     if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 2ULL)) break;
+     ++evicted_n;
+     }
+     }
+     if (evicted_n == 0u && oom_try >= 2u && cur_scene_seq > 1ULL) {
+     for (int ev = 0; ev < 16; ++ev) {
      if (!evict_oldest_slot_locked_ctx(cur_scene_seq - 1ULL)) break;
      ++evicted_n;
      }
      }
-     if (evicted_n > 0u && p_glFlush) p_glFlush();
-     if (evicted_n == 0u || oom_try >= 1u) {
-     if (uw <= 8u && uh <= 8u) break;
-     const unsigned nuw = (uw > 8u) ? (uw >> 1) : 8u;
-     const unsigned nuh = (uh > 8u) ? (uh >> 1) : 8u;
-     const unsigned sx = uw / nuw, sy = uh / nuh;
-     if (fmt_kind <= 3u) {
-     uint16_t* dst16 = tex_upload_scratch16.data();
-     for (unsigned oy = 0u; oy < nuh; ++oy) {
-     for (unsigned ox = 0u; ox < nuw; ++ox) {
-     dst16[size_t(oy) * size_t(nuw) + size_t(ox)] = dst16[size_t(oy * sy) * size_t(uw) + size_t(ox * sx)];
+     if (live_tex_vmem_bytes < soft_vmem_cap) {
+     soft_vmem_cap = std::max<uint32_t>(1441792u, live_tex_vmem_bytes);
      }
-     }
-     } else {
-     uint32_t* dst32 = tex_upload_scratch32.data();
-     for (unsigned oy = 0u; oy < nuh; ++oy) {
-     for (unsigned ox = 0u; ox < nuw; ++ox) {
-     dst32[size_t(oy) * size_t(nuw) + size_t(ox)] = dst32[size_t(oy * sy) * size_t(uw) + size_t(ox * sx)];
-     }
-     }
-     }
-     uw = nuw;
-     uh = nuh;
-     }
+     // V59.14: Never halve character textures to 64px/32px; synchronous glFinish() coalesces freed physical VMEM pages before full-res retry!
+     if (p_glFinish) p_glFinish();
+     else if (p_glFlush) p_glFlush();
+     clear_gl_errors();
+     if (evicted_n == 0u && oom_try >= 1u) break;
      }
      t_vr5_vb_us += (now_us() - t0);
      return 0u;
@@ -7831,7 +7923,6 @@ jobs:
      {"dsperate_leap_cull_3d", "LeapsterGS Cull Hidden Screen 2D/3D; enabled|disabled"},
      {"dsperate_leap_skip_3d_geom", "LeapsterGS Swap-Atomic 3D Scene Cull; enabled|disabled"},
      {"dsperate_leap_layout", "LeapsterGS Screen View; bottom|bottom_locked|top|stacked"},
-     {"dsperate_leap_d3d_autoswap5913", "LeapsterGS Dual-3D Auto-Fix Touch Screen; enabled|disabled"},
      {"dsperate_leap_manual_swap", "LeapsterGS Manual Swap TOP/BTM; disabled|enabled"},
      {"dsperate_leap_telemetry", "LeapsterGS /tmp Telemetry (zero-cost); enabled|disabled"},
      {"dsperate_jit", "ARMv7 A32 JIT Recompiler (restart); enabled|disabled"},
@@ -7927,8 +8018,6 @@ jobs:
      g_leap_cull_hidden_3d = (opt("dsperate_leap_cull_3d") != "disabled");
      g_leap_skip_3d_geom   = (opt("dsperate_leap_skip_3d_geom") != "disabled");
      swap_screens_mode = (opt("dsperate_leap_manual_swap") == "enabled") ? 2u : 0u;
-     d3d_auto_swap_opt = (opt("dsperate_leap_d3d_autoswap5913") != "disabled");
-     if (!d3d_auto_swap_opt || swap_screens_mode == 2u) { auto_d3d_swap = false; d3d_inv_streak = d3d_norm_streak = 0u; }
      auto_peek_top_on = (opt("dsperate_leap_auto_peek_top") != "disabled");
      const std::string vr5_opt = opt("dsperate_leap_vr5_3d");
      cfg_vr5_3d_mode = (vr5_opt == "cpu_sw_3d") ? Vr53DMode::CpuSw3D : Vr53DMode::Vr5Hw3D;
@@ -8103,7 +8192,7 @@ jobs:
      if (!telemetry_on || tfp) return;
      tfp = std::fopen("/tmp/dsperate_telemetry.log", "w");
      if (tfp) {
-     std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.13 (Auto Dual-3D Screen-Map Fix + Cycle-Exact Post-Boot MMIO Fast-Path + 2MB Non-Thrashing TexCache + ALSA Mic) ===\n", tfp);
+     std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.14 (VRAMCNT Scene-Load VMEM Purge + Full-Res Sync OOM Recovery + Scanline-88 D3D Phase Lock + ALSA Mic) ===\n", tfp);
      std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:vb:gp:rb|p:d) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n", tfp);
      std::fflush(tfp);
      }
@@ -8194,7 +8283,7 @@ jobs:
      RETRO_API void retro_get_system_info(retro_system_info* info) {
      std::memset(info, 0, sizeof *info);
      info->library_name = "DSperate";
-     info->library_version = "v4.2.0-leapstergs-unified-v59.13-vr5-native-3d";
+     info->library_version = "v4.2.0-leapstergs-unified-v59.14-vr5-native-3d";
      info->valid_extensions = "nds|zip";
      info->need_fullpath = true;
      info->block_extract = true;
@@ -8247,7 +8336,7 @@ jobs:
      g_leap_in_dma_start = false; g_leap_pending_inline_dma = nullptr;
      g_leap_slice_quantum = 4260;
      g_leap_pxi_coalesce = g_leap_inline_dma = g_leap_cart_burst = g_leap_prof_sample = false;
-     g_leap_clk9_mul = 32u; g_leap_clk9_recip = 65536u; g_leap_shift7 = 1u;
+     g_leap_clk9_mul = g_leap_base_clk9_mul = 32u; g_leap_clk9_recip = g_leap_base_clk9_recip = 65536u; g_leap_shift7 = 1u;
      refresh_live_options(true);
      rom_path = game->path;
      if (telemetry_on) {
@@ -8285,7 +8374,7 @@ jobs:
      leap_sched_reset_diag(); leap_smc_bump_gen();
      g_leap_in_dma_start = false; g_leap_pending_inline_dma = nullptr;
      g_leap_3d_active_frame = g_leap_3d_fifo_words = g_leap_gx_cull_count = 0; g_leap_3d_heavy_debt = false; g_leap_d3d_skip_geom = false;
-     g_leap_clk9_mul = 32u; g_leap_clk9_recip = 65536u; g_leap_shift7 = 1u;
+     g_leap_clk9_mul = g_leap_base_clk9_mul = 32u; g_leap_clk9_recip = g_leap_base_clk9_recip = 65536u; g_leap_shift7 = 1u;
      g_leap_slice_quantum = 4260;
      g_leap_pxi_coalesce = g_leap_inline_dma = g_leap_cart_burst = g_leap_prof_sample = false;
      clear_diag_counters();
@@ -8376,7 +8465,7 @@ jobs:
      leap_3d_reset_state();
      leap_sched_reset_diag(); leap_smc_bump_gen();
      clear_diag_counters();
-     g_leap_clk9_mul = 32u; g_leap_clk9_recip = 65536u; g_leap_shift7 = 1u;
+     g_leap_clk9_mul = g_leap_base_clk9_mul = 32u; g_leap_clk9_recip = g_leap_base_clk9_recip = 65536u; g_leap_shift7 = 1u;
      }
      RETRO_API void retro_run(void) {
      const uint64_t t0 = now_us();
@@ -8442,7 +8531,7 @@ jobs:
      } else if (d3d_real_load || auto_d3d_mul32 >= 32u) {
      target_clk9_mul32 = (auto_d3d_mul32 >= 32u && auto_d3d_mul32 != 33u) ? auto_d3d_mul32 : 32u;
      } else {
-     // V59.13: Honor explicit fixed Dual-3D ARM9 clock (e.g. 56% or 50%) strictly during steady 3D play
+     // V59.14: Honor explicit fixed Dual-3D ARM9 clock (e.g. 56% or 50%) strictly during steady 3D play
      target_clk9_mul32 = auto_d3d_mul32;
      }
      const bool d3d_cdma_trans = !d3d_steady_ready || (d3d_load_boost_frames > 0u) || (last_step_cdma >= 4u) || (last_cart_dma_per_f >= 8u);
@@ -8468,8 +8557,10 @@ jobs:
      }
      const bool post_boot = (nds && !nds->dsi && nds->frame_count > 12u);
      const unsigned eff_mul32 = post_boot ? target_clk9_mul32 : 32u;
-     g_leap_clk9_mul = eff_mul32;
-     g_leap_clk9_recip = recip_for_mul32(eff_mul32);
+     g_leap_base_clk9_mul = eff_mul32;
+     g_leap_base_clk9_recip = recip_for_mul32(eff_mul32);
+     g_leap_clk9_mul = g_leap_base_clk9_mul;
+     g_leap_clk9_recip = g_leap_base_clk9_recip;
      const bool post_boot_arm7 = (nds && !nds->dsi && nds->frame_count > 360u);
      const bool allow_half_c7 = post_boot_arm7 && clk7_half_opt && !(auto_gov_on && dual_3d_active);
      const bool use_25pct_arm7 = allow_half_c7 && gov_in_3d && !dual_3d_active && (last_u7_pct < 38u);
@@ -8550,8 +8641,7 @@ jobs:
      const int skp_n = (eff_fs_mode == SkipMode::Fixed1) ? 2
      : (eff_fs_mode == SkipMode::Fixed2) ? 4
      : (d3d_use_p4 && max_skips >= 3u) ? 4 : 2;
-     const bool cur_eff_swap = (swap_screens_mode == 2u) || (dual_3d_active && d3d_auto_swap_opt && auto_d3d_swap);
-     const int cur_shown_fb = cur_eff_swap ? (view_top_toggle ? 1 : 0) : (view_top_toggle ? 0 : 1);
+     const int cur_shown_fb = (swap_screens_mode == 2u) ? (view_top_toggle ? 1 : 0) : (view_top_toggle ? 0 : 1);
      const int phase_nudge  = (d3d_1scr_cull_opt && cfg_layout != LayoutMode::Stacked && g_leap_last_e0_scr == cur_shown_fb) ? 1 : 0;
      d3d_skip_rem = skp_n + phase_nudge - 1;
      last_d3d_skip_tier = static_cast<unsigned>(skp_n);
@@ -8579,7 +8669,7 @@ jobs:
      }
      }
      }
-     const bool eff_swap_screens = (swap_screens_mode == 2u) || (dual_3d_active && d3d_auto_swap_opt && auto_d3d_swap);
+     const bool eff_swap_screens = (swap_screens_mode == 2u);
      const int top_fb_idx = eff_swap_screens ? 1 : 0;
      const int btm_fb_idx = eff_swap_screens ? 0 : 1;
      const int shown_fb_idx = view_top_toggle ? top_fb_idx : btm_fb_idx;
@@ -8689,7 +8779,8 @@ jobs:
      } else {
      nds->gpu.set_frame_skip(false);
      }
-     g_leap_d3d_skip_geom = dual_3d_pair_live_eff && cur_display_skipped && want_skip && skip_cap_on && (d3d_skip_rem >= 1);
+     // V59.14: Strictly even 2-frame geometry fast-drain on p4 (rem==2 and rem==1), never odd 1 or 3 frames!
+     g_leap_d3d_skip_geom = dual_3d_pair_live_eff && cur_display_skipped && want_skip && skip_cap_on && (last_d3d_skip_tier >= 4u) && (d3d_skip_rem == 1 || d3d_skip_rem == 2);
      leap_sync_gx_drop_direct_flag(dual_3d_active);
      g_leap_top_fb_idx = top_fb_idx;
      g_leap_btm_fb_idx = btm_fb_idx;
@@ -8697,6 +8788,7 @@ jobs:
      g_leap_d3d_1scr_active = d3d_1scr_cull_opt && dual_3d_pair_live_eff && (!want_skip || !g_leap_d3d_skip_geom) && (cfg_layout != LayoutMode::Stacked);
      g_leap_d3d_suppress_p1 = g_leap_d3d_1scr_active && !cur_display_skipped && suppress_d3d_present && (d3d_entry_guard_f == 0u);
      g_leap_d3d_freeze_3d_load = dual_3d_active && !cur_display_skipped && (d3d_noswap_frames >= 6u) && ((d3d_load_boost_frames > 0u) || (last_step_cdma >= 4u) || (last_cart_dma_per_f >= 8u));
+     g_leap_d3d_deadline_rescue = post_boot && dual_3d_pair_live_eff && !g_leap_d3d_skip_geom && (eff_mul32 < 32u);
      g_leap_pow_toggled_frame = 0u;
      const bool active_3d_debt = !dual_3d_active && (tot_frames > 30u) && g_leap_skip_3d_geom && (max_skips > 0u) && (pace_debt_us > 5500);
      g_leap_3d_heavy_debt = active_3d_debt && (pace_debt_us > 35000);
@@ -8723,6 +8815,9 @@ jobs:
      g_leap_d3d_1scr_active = false;
      g_leap_d3d_suppress_p1 = false;
      g_leap_d3d_freeze_3d_load = false;
+     g_leap_d3d_deadline_rescue = false;
+     g_leap_clk9_mul = g_leap_base_clk9_mul;
+     g_leap_clk9_recip = g_leap_base_clk9_recip;
      leap_sync_gx_drop_direct_flag(dual_3d_active);
      const unsigned cur_cdma = g_leap_diag_dma_cart;
      const unsigned frame_cdma = (cur_cdma >= prev_frame_cdma) ? (cur_cdma - prev_frame_cdma) : cur_cdma;
@@ -8730,37 +8825,14 @@ jobs:
      last_step_cdma = frame_cdma;
      if (frame_cdma >= 4u) d3d_load_boost_frames = 12u;
      else if (d3d_load_boost_frames > 0u) --d3d_load_boost_frames;
+     const unsigned cur_vram_unmaps = g_leap_vr5_vram_unmap_events;
+     if (cur_vram_unmaps != prev_vram_unmap_events) {
+     prev_vram_unmap_events = cur_vram_unmaps;
+     vram_unmap_hold_frames = 16u;
+     } else if (vram_unmap_hold_frames > 0u) {
+     --vram_unmap_hold_frames;
+     }
      if (dual_3d_active) {
-     if (d3d_auto_swap_opt && swap_screens_mode == 0u && g_leap_d3d_fb_seen_mask == 3u) {
-     const unsigned p0 = g_leap_d3d_fb_polys[0];
-     const unsigned p1 = g_leap_d3d_fb_polys[1];
-     g_leap_d3d_fb_seen_mask = 0u;
-     if (d3d_noswap_frames < 2u && d3d_pow_idle_frames < 2u) {
-     if (p0 >= 8u && p1 <= 4u && p0 >= p1 * 3u) {
-     d3d_norm_streak = 0u;
-     if (++d3d_inv_streak >= 4u && !auto_d3d_swap) {
-     auto_d3d_swap = true;
-     d3d_inv_streak = 0u;
-     if (g_leap_d3d_room_warmup < 2u) g_leap_d3d_room_warmup = 2u;
-     d3d_skip_rem = 0; d3d_seen_phases = 0u; d3d_render_run = 0u;
-     std::memset(fb_out, 0, sizeof fb_out);
-     if (tfp) { std::fprintf(tfp, "[D3D-MAP] auto_swap=1 (fb0_polys=%u fb1_polys=%u)\n", p0, p1); std::fflush(tfp); }
-     }
-     } else if (p1 >= 8u && p0 <= 4u && p1 >= p0 * 3u) {
-     d3d_inv_streak = 0u;
-     if (++d3d_norm_streak >= 12u && auto_d3d_swap) {
-     auto_d3d_swap = false;
-     d3d_norm_streak = 0u;
-     if (g_leap_d3d_room_warmup < 2u) g_leap_d3d_room_warmup = 2u;
-     d3d_skip_rem = 0; d3d_seen_phases = 0u; d3d_render_run = 0u;
-     std::memset(fb_out, 0, sizeof fb_out);
-     if (tfp) { std::fprintf(tfp, "[D3D-MAP] auto_swap=0 (fb0_polys=%u fb1_polys=%u)\n", p0, p1); std::fflush(tfp); }
-     }
-     } else if (p0 >= 6u && p1 >= 6u) {
-     d3d_inv_streak = d3d_norm_streak = 0u;
-     }
-     }
-     }
      const uint64_t cur_swaps = nds->gpu3d.swap_count();
      const bool swapped_3d = (cur_swaps > prev_d3d_swaps);
      prev_d3d_swaps = cur_swaps;
@@ -8781,15 +8853,33 @@ jobs:
      }
      if ((d3d_pow_idle_frames >= 4u) || (d3d_noswap_frames >= 4u)) {
      suppress_d3d_present = false;
-     if (!d3d_room_purged && (d3d_noswap_frames >= 8u || (d3d_noswap_frames >= 4u && frame_cdma >= 16u))) {
-     const unsigned trickle_bud = (frame_cdma > 0u || d3d_load_boost_frames > 0u) ? 8u : 12u;
-     const uint64_t min_age_sc  = (d3d_noswap_frames >= 12u) ? 2ULL : 32ULL;
-     d3d_room_purged = g_vr5_3d.evict_stale_room_textures(trickle_bud, min_age_sc);
+     // V59.14: When a scene/minigame load pauses 3D swaps & unmaps VRAMCNT MST=3 or runs Cart DMA,
+     // synchronously purge & coalesce VR5 /dev/vmem once during the loading pause so the new room starts with 0KB fragmentation!
+     const bool load_transition = (frame_cdma >= 4u) || (d3d_load_boost_frames > 0u) || (vram_unmap_hold_frames > 0u);
+     if (!d3d_room_purged && ((d3d_noswap_frames >= 5u && load_transition) || d3d_noswap_frames >= 18u)) {
+     if (g_vr5_3d.live_tex_count > 0u) {
+     g_vr5_3d.purge_all_scene_textures();
+     }
+     d3d_room_purged = true;
      }
      }
      } else {
-     prev_d3d_swaps = nds->gpu3d.swap_count();
-     d3d_pow_idle_frames = d3d_noswap_frames = 0u;
+     const uint64_t cur_swaps = nds->gpu3d.swap_count();
+     if (cur_swaps > prev_d3d_swaps) {
+     prev_d3d_swaps = cur_swaps;
+     d3d_noswap_frames = 0u;
+     d3d_room_purged = false;
+     } else if (gov_in_3d) {
+     if (d3d_noswap_frames < 1000u) ++d3d_noswap_frames;
+     const bool a3d_load = (frame_cdma >= 4u) || (d3d_load_boost_frames > 0u) || (vram_unmap_hold_frames > 0u);
+     if (!d3d_room_purged && d3d_noswap_frames >= 8u && a3d_load) {
+     if (g_vr5_3d.live_tex_count > 0u) g_vr5_3d.purge_all_scene_textures();
+     d3d_room_purged = true;
+     }
+     } else {
+     d3d_noswap_frames = 0u;
+     }
+     d3d_pow_idle_frames = 0u;
      }
      const bool gpu_skipped = cur_display_skipped;
      if (!dual_3d_pair_live_eff) {
@@ -9023,16 +9113,15 @@ jobs:
      std::snprintf(abuf, sizeof abuf, "%u:%u%%:%u", unsigned((uint64_t(t_aud_in) * 1000ULL) / 32728ULL), aud_occ_pct, t_grains);
      if (t_tch_f > 0u) std::snprintf(tbuf, sizeof tbuf, "%d,%d(%u)", t_last_tx, t_last_ty, t_tch_f);
      else std::snprintf(tbuf, sizeof tbuf, "m%d:-", touch_mode);
-     const bool auto_sw_on = dual_3d_active && d3d_auto_swap_opt && auto_d3d_swap && (swap_screens_mode == 0u);
-     const char* vname = (cfg_layout == LayoutMode::Stacked) ? (auto_sw_on ? "STCK*" : "STACK") : (view_top_toggle ? (auto_sw_on ? "TOP*" : "TOP") : ((peek_top_state == 3u) ? "PEEK" : (auto_sw_on ? "BTM*" : "BTM")));
+     const char* vname = (cfg_layout == LayoutMode::Stacked) ? "STACK" : (view_top_toggle ? "TOP" : ((peek_top_state == 3u) ? "PEEK" : "BTM"));
      if (cfg_vr5_3d_mode == Vr53DMode::Vr5Hw3D && (t_sec <= 8u || (t_vr5_scenes > 0u && (t_sec <= 25u || (t_sec % 5u) == 0u)))) {
-     std::fprintf(tfp, "[VR5-DIAG] s=%u dispcnt=0x%04X polys=%u tfmt_nz=%u tf(dir=%u,cac=%u) tid_ok=%u acq(c=%u,dir=%u,lkp=%u,fail=%u) upl=%u nw_px=%u vmem=%uKB/%u oom_rec=%u gl_err=0x%X ior_top=0x%08X apk=%u opk=%u\n",
+     std::fprintf(tfp, "[VR5-DIAG] s=%u dispcnt=0x%04X polys=%u tfmt_nz=%u tf(dir=%u,cac=%u) tid_ok=%u acq(c=%u,dir=%u,lkp=%u,fail=%u) upl=%u nw_px=%u vmem=%uKB/%u oom_rec=%u rsc=%u vum=%u gl_err=0x%X ior_top=0x%08X apk=%u opk=%u\n",
      t_sec, g_leap_vr5_diag_dispcnt, g_leap_vr5_diag_polys, g_leap_vr5_diag_tfmt_nz,
      g_leap_vr5_diag_tf_ok, g_leap_vr5_diag_tf_fb, g_leap_vr5_diag_tid_ok,
      g_leap_vr5_diag_acq_calls, g_leap_vr5_diag_acq_direct, g_leap_vr5_diag_acq_lookup, g_leap_vr5_diag_acq_fail,
      g_leap_vr5_diag_uploads, g_leap_vr5_diag_nonwhite_px,
      unsigned((g_vr5_3d.live_tex_vmem_bytes + 1023u) / 1024u), unsigned(g_vr5_3d.live_tex_count),
-     g_leap_vr5_diag_oom_rec, g_leap_vr5_diag_gl_err, g_leap_diag_ior_top_addr, t_aud_peak, t_out_peak);
+     g_leap_vr5_diag_oom_rec, g_leap_diag_d3d_rescues, g_leap_vr5_vram_unmap_events, g_leap_vr5_diag_gl_err, g_leap_diag_ior_top_addr, t_aud_peak, t_out_peak);
      }
      std::fprintf(tfp,
      "%3u | %4u | %6u | %3u | %-5s | %-11s | %4u | %-20s | %-5s | %-7s | %-19s | %-7s | %-14s | %-18s | %-7s | %-19s | %-13s | %-12s | %6u | %s\n",
@@ -9234,15 +9323,15 @@ jobs:
      set(CMAKE_ASM_FLAGS_INIT "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
      set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
      TC_EOF
-     rm -rf /work/build_step59_13
-     cmake -S /work/dsperate_src -B /work/build_step59_13 -G Ninja \
+     rm -rf /work/build_step59_14
+     cmake -S /work/dsperate_src -B /work/build_step59_14 -G Ninja \
        -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
        -DCMAKE_BUILD_TYPE=Release \
        -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
        -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
        -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-       -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_13.log
-     ninja -C /work/build_step59_13 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_13.log
+       -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_14.log
+     ninja -C /work/build_step59_14 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_14.log
      arm-linux-gnueabi-gcc-8 -std=gnu11 \
        -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
        -pthread -fPIC -fvisibility=hidden -O2 -fno-lto -fno-builtin \
@@ -9268,10 +9357,10 @@ jobs:
        -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
        -o /work/dsperate_libretro.so \
        /tmp/libretro_leapstergs.o \
-       /work/build_step59_13/src/core/libdsperate_core.a \
+       /work/build_step59_14/src/core/libdsperate_core.a \
        /tmp/leap_glibc217_shim.o \
        $VER_SCRIPT -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-       -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_13.log
+       -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_14.log
      {
        echo ""
        echo "=== FINAL BINARY AUDIT (PRE-STRIP) ==="
@@ -9317,15 +9406,15 @@ jobs:
        arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
        echo "--- Stripped Binary Size: ---"
        ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-     } >> /work/dsperate_step59_13_audit.txt
+     } >> /work/dsperate_step59_14_audit.txt
      DOCKER_EOF
-  - name: Upload LeapsterGS DSperate Unified Step 59.13 (Auto Dual-3D Screen-Map Fix + Cycle-Exact Post-Boot MMIO Fast-Path + 2MB Non-Thrashing TexCache + ALSA Mic) Core + Info + Audit Report
+  - name: Upload LeapsterGS DSperate Unified Step 59.14 (VRAMCNT Scene-Load VMEM Purge + Full-Res Sync OOM Recovery + Scanline-88 D3D Phase Lock + ALSA Mic) Core + Info + Audit Report
     if: always()
     uses: actions/upload-artifact@v4
     with:
-      name: dsperate_libretro_leapstergs_unified_step59_13_vr5_native_3d
+      name: dsperate_libretro_leapstergs_unified_step59_14_vr5_native_3d
       path: |
         dsperate_libretro.so
         dsperate_libretro.info
-        dsperate_step59_13_audit.txt
-        build_dsperate_step59_13.log
+        dsperate_step59_14_audit.txt
+        build_dsperate_step59_14.log
