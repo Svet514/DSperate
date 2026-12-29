@@ -1,4 +1,4 @@
-name: Unified Step 59.16 (ARM7 SPICNT Poll-Settle + 8B TAG_CODE Write Filter + ARM7 MMIO/RegCache Fast-Path + 2D Mic-Storm Auto-Gov) - Build DSperate LeapsterGS Core
+name: Unified Step 59.17 (Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step59-16-vr5-native-3d-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step59-17-vr5-native-3d-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
   steps:
   - name: Clone Upstream DSperate & dsperate-lr
     run: |
-     rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_16_audit.txt build_dsperate_step59_16.log
+     rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_17_audit.txt build_dsperate_step59_17.log
      git clone https://github.com/beebono/DSperate.git dsperate_src
      git -C dsperate_src checkout 6e87946d10732cd6d56b6399bdf4d53029086b42
      git -C dsperate_src submodule update --init --recursive --depth 1
@@ -27,7 +27,7 @@ jobs:
        git -C dsperate_src log -1 --format="%H (%ci) %s"
        echo -n "thwonp/dsperate-lr: "
        git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-     } > dsperate_step59_16_audit.txt
+     } > dsperate_step59_17_audit.txt
   - name: Generate dsperate_libretro.info
     run: |
      cat << 'INFO_EOF' > dsperate_libretro.info
@@ -42,7 +42,7 @@ jobs:
      database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
      license = "GPLv3+"
      permissions = "dynarec_optional"
-     display_version = "v4.2.0-leapstergs-unified-v59.16-vr5-native-3d"
+     display_version = "v4.2.0-leapstergs-unified-v59.17-vr5-native-3d"
      supports_no_game = "false"
      firmware_count = 3
      firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -55,11 +55,11 @@ jobs:
      firmware2_path = "firmware.bin"
      firmware2_opt = "true"
      INFO_EOF
-  - name: Patch DSperate Core (Unified Step 59.16 - ARM7 SPICNT Poll-Settle + 8B TAG_CODE Write Filter + ARM7 MMIO/RegCache Fast-Path + 2D Mic-Storm Auto-Gov)
+  - name: Patch DSperate Core (Unified Step 59.17 - Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag)
     run: |
      python3 - << 'PYEOF'
      import os, re
-     audit = open("dsperate_step59_16_audit.txt", "a", encoding="utf-8")
+     audit = open("dsperate_step59_17_audit.txt", "a", encoding="utf-8")
      def log_patch(msg):
          print(msg)
          audit.write(msg + "\n")
@@ -578,10 +578,9 @@ jobs:
          '#include <cstring>\n'
          '#include <sys/mman.h>\n'
          'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_smc_gen;\n'
-         'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_jit_code_gen;\n'
-         'extern "C" __attribute__((visibility("hidden"))) uintptr_t g_leap_cw_clean_line[1024];\n'
-         'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_cw_clean_gen[1024];\n'
          'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_cw;\n'
+         'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_cwf;\n'
+         'extern "C" __attribute__((visibility("hidden"))) bool leap_host_span_has_code(const uint8_t* host, uint32_t len);\n'
      )
      pt_txt, n_pt = re.subn(
          r"(std::memset\s*\(\s*p\s*,\s*0\s*,\s*n\s*\)\s*;)",
@@ -591,16 +590,7 @@ jobs:
      cw_filtered_impl = (
          "inline void code_written(u8* host, u32 len) { "
          "if (code_write_hook && len != 0u) { "
-         "const uintptr_t _addr = reinterpret_cast<uintptr_t>(host); "
-         "if (__builtin_expect(len <= 8u && ((_addr & 7u) + len) <= 8u, 1)) { "
-         "const uintptr_t _cl = _addr >> 3; "
-         "const unsigned _sl = static_cast<unsigned>((_cl ^ (_cl >> 10)) & 1023u); "
-         "const unsigned _cg = g_leap_jit_code_gen; "
-         "if (__builtin_expect(_cg != 0u && g_leap_cw_clean_line[_sl] == _cl && g_leap_cw_clean_gen[_sl] == _cg, 1)) return; "
-         "++g_leap_diag_cw; ++g_leap_smc_gen; "
-         "code_write_hook(reinterpret_cast<u8*>(_cl << 3), 8u); "
-         "g_leap_cw_clean_line[_sl] = _cl; g_leap_cw_clean_gen[_sl] = g_leap_jit_code_gen; "
-         "return; } "
+         "if (__builtin_expect(!leap_host_span_has_code(host, len), 1)) { ++g_leap_diag_cwf; return; } "
          "++g_leap_diag_cw; ++g_leap_smc_gen; code_write_hook(host, len); } }"
      )
      pt_txt, n_cw = re.subn(
@@ -1078,7 +1068,7 @@ jobs:
      open(sp, "w", encoding="utf-8").write(st)
      log_patch("[V42-Stubs] Added flag-free (_nf) load/store/poll stubs + zero-poll gx_port_store(_nf) + stackless branch_indirect")
      tr_path = "dsperate_src/src/core/cpu/jit/a32/translate.cpp"
-     tr_txt = open(tr_path, "r", encoding="utf-8").read()
+     tr_txt = '#include <cstdint>\nextern "C" __attribute__((visibility("hidden"))) void leap_mark_host_code_span(const uint8_t* host, uint32_t len);\n' + open(tr_path, "r", encoding="utf-8").read()
      tr_txt, n_rc_st = re.subn(
          r"(struct\s+State\s*\{\s*Slot\s+slots\[NSLOT\];\s*\};)",
          "struct State { Slot slots[NSLOT]; u32 known_mask = 0; u32 known_val[15] = {}; };",
@@ -1127,6 +1117,16 @@ jobs:
        bool ea_aligned32_ = false;
        // Why: NitroSDK loads 0x04000400 (GXFIFO) from literal pools via LDR rN, [pc, #imm]; folding same-page
        // PC literals marks rN known so emit_single emits zero-poll gx_port_store(_nf) instead of slow_store + poll.
+       void mark_translated_block_span(u32 s_addr, u32 e_addr) const {
+         u32 cur = s_addr & ~1u;
+         while (cur < e_addr) {
+           const u32 rem_pg = 2048u - (cur & 2047u);
+           const u32 chk = (e_addr - cur < rem_pg) ? (e_addr - cur) : rem_pg;
+           if (const u8* hp = cpu_.page_table.read_ptr(cur))
+             leap_mark_host_code_span(hp, chk);
+           cur += chk;
+         }
+       }
        bool try_fold_pc_literal(u32 addr, u32& val_out) {
          if (!can_fold_span_ || (addr & 3u) != 0u || (!a9_ && !g_fast_timing) || block_end_ <= block_start_) return false;
          const u32 b_p0 = block_start_ >> mem::PAGE_SHIFT, b_p1 = (block_end_ - 1u) >> mem::PAGE_SHIFT;
@@ -1622,7 +1622,7 @@ jobs:
      tr_txt, n_run1 = re.subn(
          r"(// Backward flag liveness\.\s*u32\s+live\s*=\s*F_ALL;)",
          lambda m: (
-             "block_start_ = start;\n  block_end_ = addr;\n"
+             "block_start_ = start;\n  block_end_ = addr;\n  if (addr > start) mark_translated_block_span(start, addr);\n"
              "  can_fold_span_ = !rt().strict && !rt().trace && !rt().cyclog && !jc_.parked.count(key_);\n  "
              + m.group(1)
          ),
@@ -1648,8 +1648,23 @@ jobs:
                          jt_new = decl + jt_new
                      open(jp, "w", encoding="utf-8").write(jt_new)
      assert cc_sites >= 1
+     # V59.17: Audit & raise any small SMC block-parking strike threshold in jit_internal.h / runtime.cpp
+     for _pk_path in ("dsperate_src/src/core/cpu/jit/jit_internal.h", "dsperate_src/src/core/cpu/jit/runtime.cpp"):
+         _pk_txt = open(_pk_path, "r", encoding="utf-8").read()
+         for _pk_ln in _pk_txt.splitlines():
+             if "park" in _pk_ln.lower():
+                 log_patch(f"[V59.17-ParkAudit:{os.path.basename(_pk_path)}] {_pk_ln.strip()[:160]}")
+         _pk_new, _n_pkc = re.subn(r"\b(PARK_\w*\s*=\s*)(\d+)([uU]?)\b", r"\g<1>4096\3", _pk_txt)
+         if _n_pkc > 0:
+             open(_pk_path, "w", encoding="utf-8").write(_pk_new)
+             log_patch(f"[V59.17-ParkThresh] Raised {_n_pkc} PARK_* constant(s) to 4096 in {_pk_path}")
      rt_path = "dsperate_src/src/core/cpu/jit/runtime.cpp"
      rt_raw = open(rt_path, "r", encoding="utf-8").read()
+     rt_raw, n_pk_ins = re.subn(
+         r"(\b\w+(?:->|\.)parked\.(?:insert|emplace)\s*\([^;{}]+\))",
+         r"(++g_leap_diag_pkd, \1)",
+         rt_raw
+     )
      for fn_pat in [
          r"\bvoid\s+(?:ds::jit::)?flush_all\s*\(\s*\)\s*\{",
          r"\bbool\s+(?:ds::jit::)?attach\s*\([^;{}]*\)\s*\{",
@@ -1657,10 +1672,10 @@ jobs:
      ]:
          m_jf = re.search(fn_pat, rt_raw)
          if m_jf:
-             rt_raw = rt_raw[:m_jf.end()] + "\n  leap_bump_jit_code_gen();\n" + rt_raw[m_jf.end():]
+             rt_raw = rt_raw[:m_jf.end()] + "\n  leap_reset_code_map();\n" + rt_raw[m_jf.end():]
      m_rev = re.search(r"\b(?:bool|void|u32|const\s+\w+\*|\w+\*)\s+\w*revive\w*\s*\([^;{}]*\)\s*\{", rt_raw)
      if m_rev:
-         rt_raw = rt_raw[:m_rev.end()] + "\n  ++g_leap_diag_rv; leap_bump_jit_code_gen();\n" + rt_raw[m_rev.end():]
+         rt_raw = rt_raw[:m_rev.end()] + "\n  ++g_leap_diag_rv; ++g_leap_smc_gen;\n" + rt_raw[m_rev.end():]
      jtx_pos = rt_raw.find("JIT_TX")
      assert jtx_pos > 0
      best_open = -1
@@ -1670,7 +1685,24 @@ jobs:
              if fn_close > jtx_pos:
                  best_open = m_fn.end()
      assert best_open > 0
-     rt_raw = rt_raw[:best_open] + "\n  ++g_leap_diag_jtx; leap_bump_jit_code_gen();\n" + rt_raw[best_open:]
+     rt_raw = rt_raw[:best_open] + "\n  ++g_leap_diag_jtx; ++g_leap_smc_gen;\n" + rt_raw[best_open:]
+     m_jswi = re.search(r'extern\s+"C"\s+void\s+jit_h_(?:swi|svc)\s*\(\s*CpuContext\*\s+(\w+)\s*,\s*u32\s+(\w+)\s*\)\s*\{', rt_raw)
+     n_jswi = 0
+     if m_jswi:
+         _scpu, _snum = m_jswi.group(1), m_jswi.group(2)
+         _swi3_fold = (
+             f"\n  if ({_scpu}->nds && !{_scpu}->nds->dsi) {{"
+             f" const u32 _sid = {_scpu}->thumb() ? ({_snum} & 0xFFu) : (({_snum} > 0xFFu) ? (({_snum} >> 16) & 0xFFu) : ({_snum} & 0xFFu));"
+             f" if (_sid == 0x03u) {{"
+             f" const s32 _cnt = static_cast<s32>({_scpu}->hot.regs[0]);"
+             f" if (_cnt > 2 && {_scpu}->hot.cycle_budget > 24) {{"
+             f" const s32 _fd = std::min<s32>(_cnt - 2, ({_scpu}->hot.cycle_budget - 16) >> 2);"
+             f" if (_fd > 0) {{ {_scpu}->hot.regs[0] = static_cast<u32>(_cnt - _fd); {_scpu}->hot.cycle_budget -= (_fd << 2); g_leap_diag_swi3 += static_cast<unsigned>(_fd); }}"
+             f" }} }} }}\n"
+         )
+         rt_raw = rt_raw[:m_jswi.end()] + _swi3_fold + rt_raw[m_jswi.end():]
+         n_jswi = 1
+     log_patch(f"[V59.17-JitProbes] parked_insert_hooks={n_pk_ins} jit_h_swi_fold={n_jswi}")
      rt_raw, _ = re.subn(r"(?<!::)\bmmap\s*\(", "leap_jit_mmap(", rt_raw)
      m_jld8 = re.search(r'extern\s+"C"\s+u32\s+jit_h_ld8\s*\([^)]*\)\s*\{', rt_raw)
      m_jst32 = re.search(r'extern\s+"C"\s+void\s+jit_h_st32\s*\([^)]*\)\s*\{', rt_raw)
@@ -1766,22 +1798,106 @@ jobs:
      rt_cc_impl = '''#include <cstdint>
      #include <cstddef>
      #include <cstring>
+     #include <algorithm>
      #include <sys/types.h>
      #include <sys/mman.h>
+     namespace {
+     struct LeapCodePageSlot {
+       uintptr_t page_id;
+       uint32_t  gen;
+       uint32_t  hw_mask[32];
+     };
+     constexpr unsigned kLeapCodeMapSlots = 4096u;
+     constexpr unsigned kLeapCodeMapMaxProbe = 64u;
+     LeapCodePageSlot g_leap_code_pages[kLeapCodeMapSlots] = {};
+     uint32_t g_leap_code_map_gen = 1u;
+     bool     g_leap_code_map_full = false;
+     static inline unsigned leap_code_page_hash(uintptr_t pid) noexcept {
+       return static_cast<unsigned>(((pid * 0x9E3779B1u) ^ (pid >> 12)) & (kLeapCodeMapSlots - 1u));
+     }
+     } // namespace
      extern "C" {
      __attribute__((visibility("hidden"))) unsigned g_leap_smc_gen = 1u;
-     __attribute__((visibility("hidden"))) unsigned g_leap_jit_code_gen = 1u;
-     __attribute__((visibility("hidden"))) uintptr_t g_leap_cw_clean_line[1024] = {};
-     __attribute__((visibility("hidden"))) unsigned g_leap_cw_clean_gen[1024] = {};
      }
-     extern "C" __attribute__((visibility("hidden"))) void leap_bump_jit_code_gen() {
+     extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_pkd;
+     extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_swi3;
+     extern "C" __attribute__((visibility("hidden"))) void leap_reset_code_map() {
        ++g_leap_smc_gen;
-       if (++g_leap_jit_code_gen == 0u) {
-         g_leap_jit_code_gen = 1u;
-         std::memset(g_leap_cw_clean_gen, 0, sizeof(g_leap_cw_clean_gen));
+       g_leap_code_map_full = false;
+       if (++g_leap_code_map_gen == 0u) {
+         g_leap_code_map_gen = 1u;
+         std::memset(g_leap_code_pages, 0, sizeof(g_leap_code_pages));
        }
      }
-     extern "C" __attribute__((visibility("hidden"))) void leap_smc_bump_gen() { leap_bump_jit_code_gen(); }
+     extern "C" __attribute__((visibility("hidden"))) void leap_mark_host_code_span(const uint8_t* host, uint32_t len) {
+       if (!host || len == 0u || g_leap_code_map_full) return;
+       uintptr_t cur = reinterpret_cast<uintptr_t>(host);
+       const uintptr_t end = cur + static_cast<uintptr_t>(len);
+       const uint32_t cg = g_leap_code_map_gen;
+       while (cur < end) {
+         const uintptr_t pg_end = (cur & ~uintptr_t{2047u}) + 2048u;
+         const uintptr_t nxt = (end < pg_end) ? end : pg_end;
+         const uintptr_t pid = (cur >> 11) + 1u;
+         unsigned idx = leap_code_page_hash(pid);
+         LeapCodePageSlot* slot = nullptr;
+         for (unsigned pr = 0u; pr < kLeapCodeMapMaxProbe; ++pr) {
+           LeapCodePageSlot& s = g_leap_code_pages[(idx + pr) & (kLeapCodeMapSlots - 1u)];
+           if (s.gen == cg && s.page_id == pid) { slot = &s; break; }
+           if (s.gen != cg || s.page_id == 0u) {
+             s.page_id = pid; s.gen = cg;
+             std::memset(s.hw_mask, 0, sizeof(s.hw_mask));
+             slot = &s; break;
+           }
+         }
+         if (!slot) { g_leap_code_map_full = true; return; }
+         const unsigned h0 = static_cast<unsigned>((cur & 2047u) >> 1);
+         const unsigned h1 = static_cast<unsigned>(((nxt - 1u) & 2047u) >> 1);
+         for (unsigned h = h0; h <= h1; ++h) slot->hw_mask[h >> 5] |= (1u << (h & 31u));
+         cur = nxt;
+       }
+     }
+     extern "C" __attribute__((visibility("hidden"))) bool leap_host_span_has_code(const uint8_t* host, uint32_t len) {
+       if (!host || len == 0u) return false;
+       if (__builtin_expect(g_leap_code_map_full, 0)) return true;
+       uintptr_t cur = reinterpret_cast<uintptr_t>(host);
+       const uintptr_t end = cur + static_cast<uintptr_t>(len);
+       const uint32_t cg = g_leap_code_map_gen;
+       bool any_hit = false;
+       while (cur < end) {
+         const uintptr_t pg_end = (cur & ~uintptr_t{2047u}) + 2048u;
+         const uintptr_t nxt = (end < pg_end) ? end : pg_end;
+         const uintptr_t pid = (cur >> 11) + 1u;
+         unsigned idx = leap_code_page_hash(pid);
+         LeapCodePageSlot* slot = nullptr;
+         for (unsigned pr = 0u; pr < kLeapCodeMapMaxProbe; ++pr) {
+           LeapCodePageSlot& s = g_leap_code_pages[(idx + pr) & (kLeapCodeMapSlots - 1u)];
+           if (s.gen == cg && s.page_id == pid) { slot = &s; break; }
+           if (s.gen != cg || s.page_id == 0u) break;
+         }
+         if (!slot) {
+           any_hit = true;
+         } else {
+           const unsigned h0 = static_cast<unsigned>((cur & 2047u) >> 1);
+           const unsigned h1 = static_cast<unsigned>(((nxt - 1u) & 2047u) >> 1);
+           const unsigned w0 = h0 >> 5, w1 = h1 >> 5;
+           if (w0 == w1) {
+             const uint32_t m = ((h1 - h0) == 31u) ? ~0u : (((1u << (h1 - h0 + 1u)) - 1u) << (h0 & 31u));
+             if ((slot->hw_mask[w0] & m) != 0u) { slot->hw_mask[w0] &= ~m; any_hit = true; }
+           } else {
+             const uint32_t m0 = ~0u << (h0 & 31u);
+             if ((slot->hw_mask[w0] & m0) != 0u) { slot->hw_mask[w0] &= ~m0; any_hit = true; }
+             for (unsigned w = w0 + 1u; w < w1; ++w) {
+               if (slot->hw_mask[w] != 0u) { slot->hw_mask[w] = 0u; any_hit = true; }
+             }
+             const uint32_t m1 = ((h1 & 31u) == 31u) ? ~0u : ((1u << ((h1 & 31u) + 1u)) - 1u);
+             if ((slot->hw_mask[w1] & m1) != 0u) { slot->hw_mask[w1] &= ~m1; any_hit = true; }
+           }
+         }
+         cur = nxt;
+       }
+       return any_hit;
+     }
+     extern "C" __attribute__((visibility("hidden"))) void leap_smc_bump_gen() { leap_reset_code_map(); }
      static inline void* leap_jit_mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off) {
        int fl = flags;
      #ifdef MAP_NORESERVE
@@ -1800,6 +1916,65 @@ jobs:
      '''
      open(rt_path, "w", encoding="utf-8").write(rt_cc_impl + rt_raw)
      log_patch(f"[V45-JitRuntime] Direct MMIO/Pal/OAM JIT helpers + MAP_NORESERVE mmap + {cc_sites} icache telemetry hook(s)")
+     # V59.17: Probe Bus ARM7 BIOS buffer & C++ CPU interpreter step for O(1) WaitByLoop fast-forward + int9/int7/pc7 telemetry
+     _bus_clean = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", open(bus_h_path, "r", encoding="utf-8").read(), flags=re.S))
+     bios7_ptr_expr = None
+     for _b7_m in re.finditer(r"\b(std::array<\s*u8\s*,\s*(?:0x4000|16384)[uU]?\s*>|std::unique_ptr<\s*u8\[\]\s*>|std::vector<\s*u8\s*>|u8)\s+(bios7|arm7_bios)\b(\s*\[\s*(?:0x4000|16384)[uU]?\s*\])?", _bus_clean):
+         _bt, _bn, _barr = _b7_m.group(1), _b7_m.group(2), _b7_m.group(3)
+         if "unique_ptr" in _bt: bios7_ptr_expr = f".nds->bus.{_bn}.get()"
+         elif "array" in _bt or "vector" in _bt: bios7_ptr_expr = f".nds->bus.{_bn}.data()"
+         elif _barr: bios7_ptr_expr = f".nds->bus.{_bn}"
+         if bios7_ptr_expr: break
+     log_patch(f"[V59.17-Bios7Probe] bios7_ptr_expr={bios7_ptr_expr}")
+     _cpu_files = []
+     for _cr, _, _cfs in os.walk("dsperate_src/src/core/cpu"):
+         if "jit" in _cr.replace("\\", "/").split("/"):
+             continue
+         for _cf in sorted(_cfs):
+             if _cf.endswith(".cpp") and _cf != "idle_loop.cpp":
+                 _cpu_files.append(os.path.join(_cr, _cf))
+     log_patch(f"[V59.17-CpuFiles] {_cpu_files}")
+     _int_hooked = 0
+     for _cp in _cpu_files:
+         _ct = open(_cp, "r", encoding="utf-8").read()
+         for _m_cf in re.finditer(r"\b(?:void|s32|u32|int)\s+([\w:]+)\s*\(\s*CpuContext\s*&\s*(\w+)(?:\s*,[^;())]*)?\)\s*\{", _ct):
+             log_patch(f"[V59.17-CpuFn:{os.path.basename(_cp)}] {_m_cf.group(1)}({_m_cf.group(2)})")
+         _m_step = re.search(r"\b(?:void|s32|u32|int)\s+(?:[\w]+::)?(step|step_one|exec_one|interpret_one|run_interp)\s*\(\s*CpuContext\s*&\s*(\w+)\s*\)\s*\{", _ct)
+         if _m_step and _int_hooked == 0:
+             _ca = _m_step.group(2)
+             _b7_rd = f"if (!_ip && {_ca}.which == ds::Cpu::ARM7 && _epc < 0x00003FF8u && {_ca}.nds) _ip = {_ca}{bios7_ptr_expr} + _epc;" if bios7_ptr_expr else ""
+             _step_hdr = (
+                 '#include "core/nds.h"\n#include <algorithm>\n#include <cstring>\n'
+                 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_int9;\n'
+                 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_int7;\n'
+                 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_int7_pc;\n'
+                 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_int7_cnt;\n'
+                 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_swi3;\n'
+             )
+             _step_inj = (
+                 f"\n  if ({_ca}.which == ds::Cpu::ARM9) ++g_leap_diag_int9;"
+                 f" else {{ ++g_leap_diag_int7; const ds::u32 _tpc = {_ca}.hot.regs[15];"
+                 f" if (_tpc == g_leap_diag_int7_pc) ++g_leap_diag_int7_cnt;"
+                 f" else if (g_leap_diag_int7_cnt == 0u) {{ g_leap_diag_int7_pc = _tpc; g_leap_diag_int7_cnt = 1u; }}"
+                 f" else --g_leap_diag_int7_cnt; }}"
+                 f" if (static_cast<ds::s32>({_ca}.hot.regs[0]) > 2 && {_ca}.hot.cycle_budget > 20) {{"
+                 f" const bool _th = {_ca}.thumb();"
+                 f" const ds::u32 _epc = _th ? (({_ca}.hot.regs[15] - 4u) & ~1u) : (({_ca}.hot.regs[15] - 8u) & ~3u);"
+                 f" const ds::u8* _ip = nullptr;"
+                 f" if ((_epc & 2047u) <= (_th ? 2044u : 2040u)) {{ _ip = {_ca}.page_table.read_ptr(_epc); {_b7_rd} }}"
+                 f" if (_ip) {{"
+                 f" bool _wbl = false;"
+                 f" if (_th) {{ ds::u16 _i0, _i1; std::memcpy(&_i0, _ip, 2); std::memcpy(&_i1, _ip + 2, 2); _wbl = ((_i0 == 0x3801u || _i0 == 0x1E40u) && _i1 == 0xDCFDu); }}"
+                 f" else {{ ds::u32 _i0, _i1; std::memcpy(&_i0, _ip, 4); std::memcpy(&_i1, _ip + 4, 4); _wbl = (_i0 == 0xE2500001u && _i1 == 0xCAFFFFFDu); }}"
+                 f" if (_wbl) {{"
+                 f" const ds::s32 _fd = std::min<ds::s32>(static_cast<ds::s32>({_ca}.hot.regs[0]) - 2, ({_ca}.hot.cycle_budget - 12) >> 2);"
+                 f" if (_fd > 0) {{ {_ca}.hot.regs[0] -= static_cast<ds::u32>(_fd); {_ca}.hot.cycle_budget -= (_fd << 2); g_leap_diag_swi3 += static_cast<unsigned>(_fd); }}"
+                 f" }} }} }}\n"
+             )
+             _ct = _step_hdr + _ct[:_m_step.end()] + _step_inj + _ct[_m_step.end():]
+             open(_cp, "w", encoding="utf-8").write(_ct)
+             _int_hooked = 1
+             log_patch(f"[V59.17-InterpHook] Hooked {_m_step.group(1)} in {_cp} for O(1) WaitByLoop + int9/int7/pc7 telemetry")
      ioh_path = "dsperate_src/src/core/io/io.h"
      ioh_raw = open(ioh_path, "r", encoding="utf-8").read()
      ioh_new, n_ioh = re.subn(
@@ -4660,7 +4835,11 @@ jobs:
          'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_mid_exits;\n'
          'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_preempts;\n'
          'extern "C" __attribute__((visibility("hidden"))) unsigned long long g_leap_diag_cyc9;\n'
-         'extern "C" __attribute__((visibility("hidden"))) unsigned long long g_leap_diag_cyc7;',
+         'extern "C" __attribute__((visibility("hidden"))) unsigned long long g_leap_diag_cyc7;\n'
+         'extern "C" __attribute__((visibility("hidden"))) bool g_leap_prof_sample;\n'
+         'extern "C" __attribute__((visibility("hidden"))) unsigned long long g_leap_diag_a9_us;\n'
+         'extern "C" __attribute__((visibility("hidden"))) unsigned long long g_leap_diag_a7_us;\n'
+         'extern "C" __attribute__((visibility("hidden"))) unsigned long long g_leap_diag_sc_us;',
          1
      )
      sh_txt, _ = re.subn(r"CUT_PROBE9\s*=\s*256\s*,\s*CUT_PROBE7\s*=\s*128", "CUT_PROBE9 = 256, CUT_PROBE7 = 96", sh_txt, count=1)
@@ -4696,12 +4875,30 @@ jobs:
      sc_raw = open(sc_path, "r", encoding="utf-8").read()
      sched_helpers = '''#include "core/sched/scheduler.h"
      #include <algorithm>
+     #include <ctime>
      namespace {
      ds::u64 g_leap_last_slice_now = ~ds::u64{0};
      const ds::CpuContext* g_leap_prev_ctx = nullptr;
      ds::u64 g_leap_prev_base = ~ds::u64{0};
      ds::s32 g_leap_prev_tot = 0;
+     ds::u64 g_leap_slice_enter_us = 0ULL;
+     int     g_leap_slice_who = -1;
+     static inline ds::u64 leap_sched_now_us() {
+       struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+       return ds::u64(ts.tv_sec) * 1000000ULL + ds::u64(ts.tv_nsec) / 1000ULL;
+     }
      } // namespace
+     extern "C" __attribute__((visibility("hidden"))) void leap_sched_end_sample_frame() {
+       if (g_leap_slice_enter_us != 0ULL && g_leap_slice_who >= 0) {
+         const ds::u64 t1 = leap_sched_now_us();
+         if (t1 >= g_leap_slice_enter_us) {
+           if (g_leap_slice_who == 0) g_leap_diag_a9_us += (t1 - g_leap_slice_enter_us);
+           else g_leap_diag_a7_us += (t1 - g_leap_slice_enter_us);
+         }
+       }
+       g_leap_slice_enter_us = 0ULL;
+       g_leap_slice_who = -1;
+     }
      extern "C" __attribute__((visibility("hidden"))) void leap_sched_reset_diag() {
        g_leap_pending_inline_dma = nullptr;
        g_leap_in_dma_start = false;
@@ -4709,12 +4906,38 @@ jobs:
        g_leap_prev_ctx = nullptr;
        g_leap_prev_base = ~ds::u64{0};
        g_leap_prev_tot = 0;
+       g_leap_slice_enter_us = 0ULL;
+       g_leap_slice_who = -1;
      }
      '''
      sc_txt = sched_helpers + "\n" + sc_raw
      m_sn = re.search(r"\bSliceNext\s+Scheduler::slice_next\s*\(\s*\)\s*\{", sc_txt)
      assert m_sn
      slice_entry = """SliceNext Scheduler::slice_next() {
+       ds::u64 _sn_t0 = 0ULL;
+       if (__builtin_expect(g_leap_prof_sample, 0)) {
+         _sn_t0 = leap_sched_now_us();
+         if (g_leap_slice_enter_us != 0ULL && g_leap_slice_who >= 0 && _sn_t0 >= g_leap_slice_enter_us) {
+           if (g_leap_slice_who == 0) g_leap_diag_a9_us += (_sn_t0 - g_leap_slice_enter_us);
+           else g_leap_diag_a7_us += (_sn_t0 - g_leap_slice_enter_us);
+         }
+         g_leap_slice_who = -1;
+       }
+       struct _LeapSliceProfExit {
+         CpuContext*& run_ref;
+         ds::u64 t0;
+         ~_LeapSliceProfExit() {
+           if (__builtin_expect(t0 != 0ULL, 0)) {
+             const ds::u64 t1 = leap_sched_now_us();
+             if (t1 >= t0) g_leap_diag_sc_us += (t1 - t0);
+             g_leap_slice_enter_us = t1;
+             g_leap_slice_who = run_ref ? ((run_ref->which == Cpu::ARM9) ? 0 : 1) : -1;
+           } else {
+             g_leap_slice_enter_us = 0ULL;
+             g_leap_slice_who = -1;
+           }
+         }
+       } _lspe{running_, _sn_t0};
        if (now_ != g_leap_last_slice_now) {
          g_leap_last_slice_now = now_;
          ++g_leap_diag_slices;
@@ -4886,13 +5109,13 @@ jobs:
      LEAP_HIDDEN unsigned g_leap_diag_mid_exits=0; LEAP_HIDDEN unsigned g_leap_diag_preempts=0; LEAP_HIDDEN unsigned g_leap_diag_fast_dma=0;
      LEAP_HIDDEN unsigned g_leap_diag_gx_dma=0; LEAP_HIDDEN unsigned g_leap_diag_dma_cart=0; LEAP_HIDDEN unsigned long long g_leap_diag_cyc9=0;
      LEAP_HIDDEN unsigned long long g_leap_diag_cyc7=0; LEAP_HIDDEN unsigned g_leap_diag_fmf=0; LEAP_HIDDEN unsigned g_leap_diag_jtx=0;
-     LEAP_HIDDEN unsigned g_leap_diag_rv=0; LEAP_HIDDEN unsigned g_leap_diag_cc=0; LEAP_HIDDEN unsigned g_leap_diag_cw=0; LEAP_HIDDEN unsigned g_leap_diag_ior=0;
+     LEAP_HIDDEN unsigned g_leap_diag_rv=0; LEAP_HIDDEN unsigned g_leap_diag_cc=0; LEAP_HIDDEN unsigned g_leap_diag_cw=0; LEAP_HIDDEN unsigned g_leap_diag_cwf=0; LEAP_HIDDEN unsigned g_leap_diag_pkd=0; LEAP_HIDDEN unsigned g_leap_diag_swi3=0; LEAP_HIDDEN unsigned g_leap_diag_int9=0; LEAP_HIDDEN unsigned g_leap_diag_int7=0; LEAP_HIDDEN unsigned g_leap_diag_int7_pc=0; LEAP_HIDDEN unsigned g_leap_diag_int7_cnt=0; LEAP_HIDDEN unsigned g_leap_diag_ior=0;
      LEAP_HIDDEN unsigned g_leap_diag_iow=0; LEAP_HIDDEN unsigned g_leap_diag_io_fast=0; LEAP_HIDDEN unsigned g_leap_spi7_reads=0; LEAP_HIDDEN unsigned g_leap_diag_ior_top_addr=0;
      LEAP_HIDDEN unsigned g_leap_diag_ior_top_cnt=0; LEAP_HIDDEN unsigned g_leap_diag_gx_pkt_skip=0; LEAP_HIDDEN unsigned g_leap_diag_r3d_frames=0;
      LEAP_HIDDEN unsigned g_leap_diag_prof_r3d_frames=0; LEAP_HIDDEN unsigned g_leap_diag_2d_frames=0; LEAP_HIDDEN unsigned g_leap_diag_prof_2d_frames=0;
      LEAP_HIDDEN unsigned long long g_leap_diag_dma_us=0; LEAP_HIDDEN unsigned long long g_leap_diag_gx_us=0; LEAP_HIDDEN unsigned long long g_leap_diag_r3d_us=0;
-     LEAP_HIDDEN unsigned long long g_leap_diag_2d_us=0; LEAP_HIDDEN void leap_3d_reset_state(); LEAP_HIDDEN void leap_sync_gx_drop_direct_flag(bool d3d_active);
-     LEAP_HIDDEN void leap_sched_reset_diag(); LEAP_HIDDEN void leap_smc_bump_gen(); } struct LeapVr5Vtx{ int16_t x,y,z,w; uint8_t r,g,b,a; float u,v; } ;
+     LEAP_HIDDEN unsigned long long g_leap_diag_2d_us=0; LEAP_HIDDEN unsigned long long g_leap_diag_a9_us=0; LEAP_HIDDEN unsigned long long g_leap_diag_a7_us=0; LEAP_HIDDEN unsigned long long g_leap_diag_sc_us=0; LEAP_HIDDEN void leap_3d_reset_state(); LEAP_HIDDEN void leap_sync_gx_drop_direct_flag(bool d3d_active);
+     LEAP_HIDDEN void leap_sched_reset_diag(); LEAP_HIDDEN void leap_sched_end_sample_frame(); LEAP_HIDDEN void leap_smc_bump_gen(); } struct LeapVr5Vtx{ int16_t x,y,z,w; uint8_t r,g,b,a; float u,v; } ;
      static_assert(sizeof(LeapVr5Vtx)==20,"LeapVr5Vtx must be 20 bytes"); struct LeapVr5Batch{ uint32_t first_vert; uint32_t vert_count; uint32_t tex_id;
      uint8_t prog_kind; uint8_t wrap_s; uint8_t wrap_t; uint8_t state_flags; } ; struct LeapVr5SceneDesc{ const LeapVr5Vtx*verts; uint32_t num_verts;
      const LeapVr5Batch*batches; uint32_t num_batches; uint32_t num_polys; uint32_t clear_color_6665; uint32_t clear_depth_24; uint32_t y_skip_mode;
@@ -4930,7 +5153,7 @@ jobs:
      FILE*tfp=nullptr; uint64_t t_win_us=0,t_emu_us=0,t_core_us=0,t_blt_us=0,t_vcb_us=0,t_cap9_acc=0; uint64_t t_vr5_vb_us=0,t_vr5_gpu_us=0,t_vr5_rb_us=0;
      uint32_t t_vr5_scenes=0,t_vr5_polys=0,t_vr5_draws=0; Vr53DMode cfg_vr5_3d_mode=Vr53DMode::Vr5Hw3D; unsigned cfg_vr5_tex_max_dim=256u; bool d3d_1scr_cull_opt=true;
      unsigned prev_vram_unmap_events=0u,vram_unmap_hold_frames=0u; unsigned vr5_init_ms_logged=0u; bool vr5_init_logged_to_tfp=false; bool auto_peek_top_on=true;
-     unsigned peek_top_state=0u,mic_storm_hold=0u; bool mic_idle_cut_active=false; uint32_t t_sec=0,t_fps=0,t_prof_f=0,t_prof_r=0,t_vreal=0,t_vskp=0,t_aud_in=0,t_grains=0,t_tch_f=0; int t_last_tx=-1,t_last_ty=-1;
+     unsigned peek_top_state=0u,t_spi7_sec=0u; uint32_t t_sec=0,t_fps=0,t_prof_f=0,t_prof_r=0,t_vreal=0,t_vskp=0,t_aud_in=0,t_grains=0,t_tch_f=0; int t_last_tx=-1,t_last_ty=-1;
      static inline void enable_cortex_a9_vfp_runfast(){
      #if defined(__arm__) && defined(__VFP_FP__) && !defined(__SOFTFP__)
      uint32_t fpscr=0u; __asm__ volatile("vmrs %0, fpscr":"=r"(fpscr)); const uint32_t want=fpscr|(1u<<24)|(1u<<25);
@@ -5133,9 +5356,11 @@ jobs:
      for(const std::string&ln:kept){
      std::fputs(ln.c_str(),wf); std::fputc('\n',wf); } std::fclose(wf); override_cfg_ready=true; } } } static inline void clear_diag_counters(){
      g_leap_diag_slices=g_leap_diag_mid_exits=g_leap_diag_preempts=0; g_leap_diag_fast_dma=g_leap_diag_gx_dma=g_leap_diag_dma_cart=0; g_leap_diag_cyc9=g_leap_diag_cyc7=0;
-     g_leap_diag_fmf=g_leap_diag_jtx=g_leap_diag_rv=g_leap_diag_cc=g_leap_diag_cw=0; g_leap_diag_ior=g_leap_diag_iow=g_leap_diag_io_fast=g_leap_spi7_reads=g_leap_diag_gx_pkt_skip=0;
+     g_leap_diag_fmf=g_leap_diag_jtx=g_leap_diag_rv=g_leap_diag_cc=g_leap_diag_cw=g_leap_diag_cwf=g_leap_diag_pkd=g_leap_diag_swi3=0;
+     g_leap_diag_int9=g_leap_diag_int7=g_leap_diag_int7_pc=g_leap_diag_int7_cnt=0;
+     g_leap_diag_ior=g_leap_diag_iow=g_leap_diag_io_fast=g_leap_spi7_reads=g_leap_diag_gx_pkt_skip=0; t_spi7_sec=0u;
      g_leap_diag_ior_top_addr=g_leap_diag_ior_top_cnt=0; g_leap_diag_r3d_frames=g_leap_diag_prof_r3d_frames=g_leap_diag_2d_frames=g_leap_diag_prof_2d_frames=0;
-     g_leap_diag_dma_us=g_leap_diag_gx_us=g_leap_diag_r3d_us=g_leap_diag_2d_us=0; g_leap_diag_hy_lines=g_leap_diag_tex_decodes=0;
+     g_leap_diag_dma_us=g_leap_diag_gx_us=g_leap_diag_r3d_us=g_leap_diag_2d_us=g_leap_diag_a9_us=g_leap_diag_a7_us=g_leap_diag_sc_us=0; g_leap_diag_hy_lines=g_leap_diag_tex_decodes=0;
      g_leap_vr5_diag_polys=g_leap_vr5_diag_tfmt_nz=g_leap_vr5_diag_tf_ok=g_leap_vr5_diag_tf_fb=g_leap_vr5_diag_tid_ok=0;
      g_leap_vr5_diag_acq_calls=g_leap_vr5_diag_acq_direct=g_leap_vr5_diag_acq_lookup=0; g_leap_vr5_diag_uploads=g_leap_vr5_diag_nonwhite_px=g_leap_vr5_diag_slot_reuse=0;
      prev_frame_cdma=0u; last_step_cdma=0u; u9_probe_cyc0=u9_probe_cap0=0ULL; } static inline void reset_d3d_tracking(){ g_leap_hb_poll_guard=0u;
@@ -5162,7 +5387,7 @@ jobs:
      else if(active_idle=="gxstat"){
      nds->sched.set_idle_skip("1"); nds->sched.set_idle_cut(false); }
      else if(active_idle=="all"){
-     nds->sched.set_idle_skip("all"); nds->sched.set_idle_cut(mic_idle_cut_active); }
+     nds->sched.set_idle_skip("all"); nds->sched.set_idle_cut(false); }
      else{
      nds->sched.set_idle_skip("all"); nds->sched.set_idle_cut(true); } } void apply_arm9_timing_mode(Arm9Timing want,bool initial){
      if(!initial&&timing_inited&&want==active_timing)return;
@@ -6666,7 +6891,7 @@ jobs:
      if(!telemetry_on||tfp)return;
      tfp=std::fopen("/tmp/dsperate_telemetry.log","w");
      if(tfp){
-     std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.16 (ARM7 SPICNT Poll-Settle + 8B TAG_CODE Write Filter + ARM7 MMIO/RegCache Fast-Path + 2D Mic-Storm Auto-Gov) ===\n",tfp);
+     std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.17 (Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag) ===\n",tfp);
      std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:vb:gp:rb|p:d) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n",tfp);
      std::fflush(tfp); } } } extern "C"{ LEAP_HIDDEN bool leap_vr5_3d_WantHw(){ return(cfg_vr5_3d_mode==Vr53DMode::Vr5Hw3D)&&(!g_vr5_3d.attempted||g_vr5_3d.ready); }
      LEAP_HIDDEN void leap_vr5_3d_BeginSceneScope(){
@@ -6695,7 +6920,7 @@ jobs:
      g_vr5_3d.shutdown(); touch_deinit();
      if(tfp){
      std::fclose(tfp); tfp=nullptr; } } RETRO_API void retro_get_system_info(retro_system_info*info){ std::memset(info,0,sizeof*info); info->library_name="DSperate";
-     info->library_version="v4.2.0-leapstergs-unified-v59.16-vr5-native-3d"; info->valid_extensions="nds|zip"; info->need_fullpath=true; info->block_extract=true; }
+     info->library_version="v4.2.0-leapstergs-unified-v59.17-vr5-native-3d"; info->valid_extensions="nds|zip"; info->need_fullpath=true; info->block_extract=true; }
      RETRO_API void retro_get_system_av_info(retro_system_av_info*info){ std::memset(info,0,sizeof*info); info->geometry.base_width=info->geometry.max_width=OUT_W;
      info->geometry.base_height=info->geometry.max_height=OUT_H; info->geometry.aspect_ratio=4.0f/3.0f; info->timing.fps=NDS_FPS;
      info->timing.sample_rate=REPORT_AUD_RATE; } static void register_memory_map(){ const size_t ram=nds->bus.main_ram_size(); retro_memory_descriptor d[2]={ } ;
@@ -6731,7 +6956,7 @@ jobs:
      state_size=0; std::vector<ds::u8>(). swap(state_w.data()); fs_behind_cb=fs_in_skip=false; fs_left=fs_blocks=0; gov_in_3d=false; gov_3d_hot=0; gov_2d_calm=0;
      pace_debt_us=0; tot_frames=0; consec_skips=0; fb_idx=0; aud_primed=false; alsa_master_stage=0u; ola_wr=ola_fill=0u; t_aud_peak=0u; t_out_peak=0u;
      gov_u9_boost=last_u9_pct=last_u7_pct=last_xit_per_f=last_cart_dma_per_f=0u; reset_d3d_tracking(); g_leap_gov_in_3d=false; rs_pos=0; rs_prev_l=rs_prev_r=0;
-     aud_occ_pct=65u; aud_cb_seen=false; peek_top_state=0u; mic_storm_hold=0u; mic_idle_cut_active=false; leap_3d_reset_state(); leap_sched_reset_diag(); leap_smc_bump_gen(); g_leap_in_dma_start=false;
+     aud_occ_pct=65u; aud_cb_seen=false; peek_top_state=0u; leap_3d_reset_state(); leap_sched_reset_diag(); leap_smc_bump_gen(); g_leap_in_dma_start=false;
      g_leap_pending_inline_dma=nullptr; g_leap_3d_active_frame=g_leap_3d_fifo_words=g_leap_gx_cull_count=0; g_leap_3d_heavy_debt=false; g_leap_d3d_skip_geom=false;
      g_leap_clk9_mul=32u; g_leap_clk9_recip=65536u; g_leap_shift7=1u; g_leap_slice_quantum=4260;
      g_leap_pxi_coalesce=g_leap_inline_dma=g_leap_cart_burst=g_leap_prof_sample=false; clear_diag_counters(); std::memset(fb_out,0,sizeof fb_out);
@@ -6779,7 +7004,7 @@ jobs:
      pace_debt_us=0; consec_skips=0; ola_wr=ola_fill=0u; fs_behind_cb=fs_in_skip=false; fs_left=fs_blocks=0; rs_pos=0; rs_prev_l=rs_prev_r=0; t_aud_peak=0u;
      t_out_peak=0u; gov_u9_boost=last_xit_per_f=last_cart_dma_per_f=0u; g_leap_gov_in_3d=false;
      if(auto_gov_on)apply_arm9_timing_mode(Arm9Timing::SuperTurbo,false);
-     peek_top_state=0u; mic_storm_hold=0u; mic_idle_cut_active=false; leap_3d_reset_state(); leap_sched_reset_diag(); leap_smc_bump_gen(); clear_diag_counters(); g_leap_clk9_mul=32u; g_leap_clk9_recip=65536u;
+     peek_top_state=0u; leap_3d_reset_state(); leap_sched_reset_diag(); leap_smc_bump_gen(); clear_diag_counters(); g_leap_clk9_mul=32u; g_leap_clk9_recip=65536u;
      g_leap_shift7=1u; } RETRO_API void retro_run(void){ const uint64_t t0=now_us(); bool vars_updated=false;
      if(env_cb&&env_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE,&vars_updated)&&vars_updated)refresh_live_options(false);
      if(g_leap_hb_poll_guard>0u)--g_leap_hb_poll_guard;
@@ -6828,19 +7053,12 @@ jobs:
      }
      else{
      target_clk9_mul32=32u;
-     if(mic_storm_hold>0u&&hw_touch_down){
-     eff_fs_mode=(pace_debt_us>32000)?SkipMode::Deadline4:(pace_debt_us>16000)?SkipMode::Deadline3:SkipMode::Deadline2; }
+     eff_fs_mode=(pace_debt_us>36000)?SkipMode::Deadline5:(pace_debt_us>24000)?SkipMode::Deadline4:(pace_debt_us>14000)?SkipMode::Deadline3:SkipMode::Deadline2; } }
      else{
-     eff_fs_mode=(pace_debt_us>36000)?SkipMode::Deadline5:(pace_debt_us>24000)?SkipMode::Deadline4:(pace_debt_us>14000)?SkipMode::Deadline3:SkipMode::Deadline2; } } }
-     else{
-     g_leap_probe9=256; } const bool post_boot=(nds&&!nds->dsi&&nds->frame_count>12u);
-     const bool mic_2d_storm=auto_gov_on&&!dual_3d_active&&!gov_in_3d&&(mic_storm_hold>0u);
-     if(nds&&active_idle=="all"&&mic_2d_storm!=mic_idle_cut_active){
-     mic_idle_cut_active=mic_2d_storm; nds->sched.set_idle_cut(mic_idle_cut_active); }
-     const unsigned eff_mul32=post_boot?target_clk9_mul32:32u;
+     g_leap_probe9=256; } const bool post_boot=(nds&&!nds->dsi&&nds->frame_count>12u); const unsigned eff_mul32=post_boot?target_clk9_mul32:32u;
      g_leap_clk9_mul=eff_mul32; g_leap_clk9_recip=recip_for_mul32(eff_mul32); const bool post_boot_arm7=(nds&&!nds->dsi&&nds->frame_count>360u);
-     const bool allow_half_c7=post_boot_arm7&&(clk7_half_opt||mic_2d_storm)&&!(auto_gov_on&&dual_3d_active);
-     const bool use_25pct_arm7=post_boot_arm7&&clk7_half_opt&&gov_in_3d&&!dual_3d_active&&(last_u7_pct<38u); g_leap_shift7=use_25pct_arm7?3u:(allow_half_c7?2u:1u);
+     const bool allow_half_c7=post_boot_arm7&&clk7_half_opt&&!(auto_gov_on&&dual_3d_active);
+     const bool use_25pct_arm7=allow_half_c7&&gov_in_3d&&!dual_3d_active&&(last_u7_pct<38u); g_leap_shift7=use_25pct_arm7?3u:(allow_half_c7?2u:1u);
      g_leap_slice_quantum=post_boot?target_quantum:4260; g_leap_pxi_coalesce=post_boot&&pxi_coal_opt; g_leap_inline_dma=post_boot&&inline_dma_opt;
      g_leap_cart_burst=post_boot&&cart_burst_opt; g_leap_spu_shift=cfg_spu_shift;
      if(input_poll_cb)input_poll_cb();
@@ -6983,10 +7201,8 @@ jobs:
      const bool sample_this=telemetry_on&&((tot_frames&7u)==0u); g_leap_prof_sample=sample_this; g_leap_telemetry_on=telemetry_on;
      if(sample_this)++t_prof_f;
      g_leap_spi7_reads=0u;
-     const uint64_t tc0=now_us(); nds->run_frame(); g_vr5_3d.flush_pending_readback(); const uint64_t t_after_core=now_us(); t_core_us+=(t_after_core-tc0);
-     const unsigned frame_spi7=g_leap_spi7_reads; g_leap_spi7_reads=0u;
-     if(!nds->dsi&&!dual_3d_active&&!gov_in_3d&&nds->frame_count>180u&&cfg_mic_mode!=LeapMicMode::Off&&nds->io.mic_used()&&frame_spi7>=64u){ mic_storm_hold=15u; }
-     else if(mic_storm_hold>0u){ --mic_storm_hold; }
+     const uint64_t tc0=now_us(); nds->run_frame(); if(__builtin_expect(sample_this,0))leap_sched_end_sample_frame(); g_vr5_3d.flush_pending_readback(); const uint64_t t_after_core=now_us(); t_core_us+=(t_after_core-tc0);
+     t_spi7_sec+=g_leap_spi7_reads; g_leap_spi7_reads=0u;
      g_leap_prof_sample=false; g_leap_d3d_skip_geom=false; g_leap_d3d_1scr_active=false; g_leap_d3d_suppress_p1=false; g_leap_d3d_freeze_3d_load=false;
      leap_sync_gx_drop_direct_flag(dual_3d_active); const unsigned cur_cdma=g_leap_diag_dma_cart;
      const unsigned frame_cdma=(cur_cdma>=prev_frame_cdma)?(cur_cdma-prev_frame_cdma):cur_cdma; prev_frame_cdma=cur_cdma; last_step_cdma=frame_cdma;
@@ -7174,6 +7390,9 @@ jobs:
      if(cfg_vr5_3d_mode==Vr53DMode::Vr5Hw3D&&(t_sec<=8u||(t_vr5_scenes>0u&&(t_sec<=25u||(t_sec%5u)==0u)))){
      std::fprintf(tfp,"[VR5-DIAG] s=%u dispcnt=0x%04X polys=%u tfmt_nz=%u tf(dir=%u,cac=%u) tid_ok=%u acq(c=%u,dir=%u,lkp=%u,fail=%u) upl=%u reu=%u nw_px=%u vmem=%uKB/%u oom_rec=%u vum=%u gl_err=0x%X ior_top=0x%08X apk=%u opk=%u\n",t_sec,g_leap_vr5_diag_dispcnt,g_leap_vr5_diag_polys,g_leap_vr5_diag_tfmt_nz,g_leap_vr5_diag_tf_ok,g_leap_vr5_diag_tf_fb,g_leap_vr5_diag_tid_ok,g_leap_vr5_diag_acq_calls,g_leap_vr5_diag_acq_direct,g_leap_vr5_diag_acq_lookup,g_leap_vr5_diag_acq_fail,g_leap_vr5_diag_uploads,g_leap_vr5_diag_slot_reuse,g_leap_vr5_diag_nonwhite_px,unsigned((g_vr5_3d.live_tex_vmem_bytes+1023u)/1024u),unsigned(g_vr5_3d.live_tex_count),g_leap_vr5_diag_oom_rec,g_leap_vr5_vram_unmap_events,g_leap_vr5_diag_gl_err,g_leap_diag_ior_top_addr,t_aud_peak,t_out_peak);
      g_leap_vr5_diag_acq_fail=0u; g_leap_vr5_diag_oom_rec=0u; }
+     if(t_spi7_sec>0u){
+     const unsigned a9_ms=unsigned((g_leap_diag_a9_us*p_num)/p_den); const unsigned a7_ms=unsigned((g_leap_diag_a7_us*p_num)/p_den); const unsigned sc_ms=unsigned((g_leap_diag_sc_us*p_num)/p_den);
+     std::fprintf(tfp,"[MIC-DIAG] s=%u spi7=%u/f ms(a9=%u,a7=%u,sc=%u) int(9=%u,7=%u,pc7=0x%08X) swi3=%u pkd=%u cwf=%u ior_top=0x%08X\n",t_sec,t_spi7_sec/div_f,a9_ms,a7_ms,sc_ms,g_leap_diag_int9/div_f,g_leap_diag_int7/div_f,g_leap_diag_int7_pc,g_leap_diag_swi3,g_leap_diag_pkd,g_leap_diag_cwf,g_leap_diag_ior_top_addr); }
      std::fprintf(tfp,"%3u | %4u | %6u | %3u | %-5s | %-11s | %4u | %-20s | %-5s | %-7s | %-19s | %-7s | %-14s | %-18s | %-7s | %-19s | %-13s | %-12s | %6u | %s\n",t_sec,unsigned((t_end-t_win_us)/1000ULL),unsigned(t_emu_us/1000ULL),t_fps,rbuf,gxbuf,unsigned(pace_debt_us/1000),cfgbuf,vname,bvbuf,vr5buf,sbuf,dbuf,msbuf,ubuf,jbuf,iobuf,abuf,read_rss_kb(),tbuf);
      std::fflush(tfp); } t_win_us=t_end; t_emu_us=t_core_us=t_blt_us=t_vcb_us=t_cap9_acc=0; t_vr5_vb_us=t_vr5_gpu_us=t_vr5_rb_us=0;
      t_vr5_scenes=t_vr5_polys=t_vr5_draws=0; t_fps=t_prof_f=t_prof_r=t_vreal=t_vskp=t_aud_in=t_grains=t_tch_f=0; t_aud_peak=0u; t_out_peak=0u; g_leap_gx_cull_count=0;
@@ -7195,7 +7414,7 @@ jobs:
      ds::state::Reader r(static_cast<const ds::u8*>(data)+4,n); std::string err;
      if(nds->load_state(r,err)){
      nds->gpu.set_lazy(lazy_2d_on); apply_sched_idle_settings(); pace_debt_us=0; consec_skips=0; ola_wr=ola_fill=0u; gov_u9_boost=last_xit_per_f=last_cart_dma_per_f=0u;
-     mic_storm_hold=0u; mic_idle_cut_active=false; reset_d3d_tracking(); g_leap_gov_in_3d=false; leap_3d_reset_state(); leap_sched_reset_diag(); leap_smc_bump_gen(); clear_diag_counters(); g_leap_hb_poll_guard=30u;
+     reset_d3d_tracking(); g_leap_gov_in_3d=false; leap_3d_reset_state(); leap_sched_reset_diag(); leap_smc_bump_gen(); clear_diag_counters(); g_leap_hb_poll_guard=30u;
      return true; } retro_reset(); return false; } RETRO_API void retro_cheat_reset(void){ } RETRO_API void retro_cheat_set(unsigned,bool,const char*){ }
      RETRO_API unsigned retro_get_region(void){ return RETRO_REGION_NTSC; } RETRO_API void*retro_get_memory_data(unsigned id){
      if(!nds)return nullptr;
@@ -7331,15 +7550,15 @@ jobs:
      set(CMAKE_ASM_FLAGS_INIT "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
      set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
      TC_EOF
-     rm -rf /work/build_step59_16
-     cmake -S /work/dsperate_src -B /work/build_step59_16 -G Ninja \
+     rm -rf /work/build_step59_17
+     cmake -S /work/dsperate_src -B /work/build_step59_17 -G Ninja \
        -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
        -DCMAKE_BUILD_TYPE=Release \
        -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
        -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
        -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-       -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_16.log
-     ninja -C /work/build_step59_16 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_16.log
+       -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_17.log
+     ninja -C /work/build_step59_17 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_17.log
      arm-linux-gnueabi-gcc-8 -std=gnu11 \
        -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
        -pthread -fPIC -fvisibility=hidden -O2 -fno-lto -fno-builtin \
@@ -7365,10 +7584,10 @@ jobs:
        -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
        -o /work/dsperate_libretro.so \
        /tmp/libretro_leapstergs.o \
-       /work/build_step59_16/src/core/libdsperate_core.a \
+       /work/build_step59_17/src/core/libdsperate_core.a \
        /tmp/leap_glibc217_shim.o \
        $VER_SCRIPT -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-       -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_16.log
+       -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_17.log
      {
        echo ""
        echo "=== FINAL BINARY AUDIT (PRE-STRIP) ==="
@@ -7414,15 +7633,15 @@ jobs:
        arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
        echo "--- Stripped Binary Size: ---"
        ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-     } >> /work/dsperate_step59_16_audit.txt
+     } >> /work/dsperate_step59_17_audit.txt
      DOCKER_EOF
-  - name: Upload LeapsterGS DSperate Unified Step 59.16 (ARM7 SPICNT Poll-Settle + 8B TAG_CODE Write Filter + ARM7 MMIO/RegCache Fast-Path + 2D Mic-Storm Auto-Gov) Core + Info + Audit Report
+  - name: Upload LeapsterGS DSperate Unified Step 59.17 (Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag) Core + Info + Audit Report
     if: always()
     uses: actions/upload-artifact@v4
     with:
-      name: dsperate_libretro_leapstergs_unified_step59_16_vr5_native_3d
+      name: dsperate_libretro_leapstergs_unified_step59_17_vr5_native_3d
       path: |
         dsperate_libretro.so
         dsperate_libretro.info
-        dsperate_step59_16_audit.txt
-        build_dsperate_step59_16.log
+        dsperate_step59_17_audit.txt
+        build_dsperate_step59_17.log
