@@ -1,4 +1,4 @@
-name: Unified Step 59.17 (Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag) - Build DSperate LeapsterGS Core
+name: Unified Step 59.17.1 (Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step59-17-vr5-native-3d-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step59-17-1-vr5-native-3d-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
   steps:
   - name: Clone Upstream DSperate & dsperate-lr
     run: |
-     rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_17_audit.txt build_dsperate_step59_17.log
+     rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_17_1_audit.txt build_dsperate_step59_17_1.log
      git clone https://github.com/beebono/DSperate.git dsperate_src
      git -C dsperate_src checkout 6e87946d10732cd6d56b6399bdf4d53029086b42
      git -C dsperate_src submodule update --init --recursive --depth 1
@@ -27,7 +27,7 @@ jobs:
        git -C dsperate_src log -1 --format="%H (%ci) %s"
        echo -n "thwonp/dsperate-lr: "
        git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-     } > dsperate_step59_17_audit.txt
+     } > dsperate_step59_17_1_audit.txt
   - name: Generate dsperate_libretro.info
     run: |
      cat << 'INFO_EOF' > dsperate_libretro.info
@@ -42,7 +42,7 @@ jobs:
      database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
      license = "GPLv3+"
      permissions = "dynarec_optional"
-     display_version = "v4.2.0-leapstergs-unified-v59.17-vr5-native-3d"
+     display_version = "v4.2.0-leapstergs-unified-v59.17.1-vr5-native-3d"
      supports_no_game = "false"
      firmware_count = 3
      firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -55,11 +55,11 @@ jobs:
      firmware2_path = "firmware.bin"
      firmware2_opt = "true"
      INFO_EOF
-  - name: Patch DSperate Core (Unified Step 59.17 - Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag)
+  - name: Patch DSperate Core (Unified Step 59.17.1 - Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag)
     run: |
      python3 - << 'PYEOF'
      import os, re
-     audit = open("dsperate_step59_17_audit.txt", "a", encoding="utf-8")
+     audit = open("dsperate_step59_17_1_audit.txt", "a", encoding="utf-8")
      def log_patch(msg):
          print(msg)
          audit.write(msg + "\n")
@@ -1648,21 +1648,21 @@ jobs:
                          jt_new = decl + jt_new
                      open(jp, "w", encoding="utf-8").write(jt_new)
      assert cc_sites >= 1
-     # V59.17: Audit & raise any small SMC block-parking strike threshold in jit_internal.h / runtime.cpp
+     # V59.17.1: Audit & raise any small SMC block-parking strike threshold in jit_internal.h / runtime.cpp
      for _pk_path in ("dsperate_src/src/core/cpu/jit/jit_internal.h", "dsperate_src/src/core/cpu/jit/runtime.cpp"):
          _pk_txt = open(_pk_path, "r", encoding="utf-8").read()
          for _pk_ln in _pk_txt.splitlines():
              if "park" in _pk_ln.lower():
-                 log_patch(f"[V59.17-ParkAudit:{os.path.basename(_pk_path)}] {_pk_ln.strip()[:160]}")
+                 log_patch(f"[V59.17.1-ParkAudit:{os.path.basename(_pk_path)}] {_pk_ln.strip()[:160]}")
          _pk_new, _n_pkc = re.subn(r"\b(PARK_\w*\s*=\s*)(\d+)([uU]?)\b", r"\g<1>4096\3", _pk_txt)
          if _n_pkc > 0:
              open(_pk_path, "w", encoding="utf-8").write(_pk_new)
-             log_patch(f"[V59.17-ParkThresh] Raised {_n_pkc} PARK_* constant(s) to 4096 in {_pk_path}")
+             log_patch(f"[V59.17.1-ParkThresh] Raised {_n_pkc} PARK_* constant(s) to 4096 in {_pk_path}")
      rt_path = "dsperate_src/src/core/cpu/jit/runtime.cpp"
      rt_raw = open(rt_path, "r", encoding="utf-8").read()
      rt_raw, n_pk_ins = re.subn(
-         r"(\b\w+(?:->|\.)parked\.(?:insert|emplace)\s*\([^;{}]+\))",
-         r"(++g_leap_diag_pkd, \1)",
+         r"(std::vector<Block\*>&\s+v\s*=\s*jc\.parked\[b->key\];)",
+         r"\1 ++g_leap_diag_pkd;",
          rt_raw
      )
      for fn_pat in [
@@ -1702,7 +1702,7 @@ jobs:
          )
          rt_raw = rt_raw[:m_jswi.end()] + _swi3_fold + rt_raw[m_jswi.end():]
          n_jswi = 1
-     log_patch(f"[V59.17-JitProbes] parked_insert_hooks={n_pk_ins} jit_h_swi_fold={n_jswi}")
+     log_patch(f"[V59.17.1-JitProbes] parked_insert_hooks={n_pk_ins} jit_h_swi_fold={n_jswi}")
      rt_raw, _ = re.subn(r"(?<!::)\bmmap\s*\(", "leap_jit_mmap(", rt_raw)
      m_jld8 = re.search(r'extern\s+"C"\s+u32\s+jit_h_ld8\s*\([^)]*\)\s*\{', rt_raw)
      m_jst32 = re.search(r'extern\s+"C"\s+void\s+jit_h_st32\s*\([^)]*\)\s*\{', rt_raw)
@@ -1916,7 +1916,7 @@ jobs:
      '''
      open(rt_path, "w", encoding="utf-8").write(rt_cc_impl + rt_raw)
      log_patch(f"[V45-JitRuntime] Direct MMIO/Pal/OAM JIT helpers + MAP_NORESERVE mmap + {cc_sites} icache telemetry hook(s)")
-     # V59.17: Probe Bus ARM7 BIOS buffer & C++ CPU interpreter step for O(1) WaitByLoop fast-forward + int9/int7/pc7 telemetry
+     # V59.17.1: Probe Bus ARM7 BIOS buffer & C++ CPU interpreter step for O(1) WaitByLoop fast-forward + int9/int7/pc7 telemetry
      _bus_clean = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", open(bus_h_path, "r", encoding="utf-8").read(), flags=re.S))
      bios7_ptr_expr = None
      for _b7_m in re.finditer(r"\b(std::array<\s*u8\s*,\s*(?:0x4000|16384)[uU]?\s*>|std::unique_ptr<\s*u8\[\]\s*>|std::vector<\s*u8\s*>|u8)\s+(bios7|arm7_bios)\b(\s*\[\s*(?:0x4000|16384)[uU]?\s*\])?", _bus_clean):
@@ -1925,7 +1925,7 @@ jobs:
          elif "array" in _bt or "vector" in _bt: bios7_ptr_expr = f".nds->bus.{_bn}.data()"
          elif _barr: bios7_ptr_expr = f".nds->bus.{_bn}"
          if bios7_ptr_expr: break
-     log_patch(f"[V59.17-Bios7Probe] bios7_ptr_expr={bios7_ptr_expr}")
+     log_patch(f"[V59.17.1-Bios7Probe] bios7_ptr_expr={bios7_ptr_expr}")
      _cpu_files = []
      for _cr, _, _cfs in os.walk("dsperate_src/src/core/cpu"):
          if "jit" in _cr.replace("\\", "/").split("/"):
@@ -1933,48 +1933,32 @@ jobs:
          for _cf in sorted(_cfs):
              if _cf.endswith(".cpp") and _cf != "idle_loop.cpp":
                  _cpu_files.append(os.path.join(_cr, _cf))
-     log_patch(f"[V59.17-CpuFiles] {_cpu_files}")
+     log_patch(f"[V59.17.1-CpuFiles] {_cpu_files}")
      _int_hooked = 0
      for _cp in _cpu_files:
          _ct = open(_cp, "r", encoding="utf-8").read()
          for _m_cf in re.finditer(r"\b(?:void|s32|u32|int)\s+([\w:]+)\s*\(\s*CpuContext\s*&\s*(\w+)(?:\s*,[^;())]*)?\)\s*\{", _ct):
-             log_patch(f"[V59.17-CpuFn:{os.path.basename(_cp)}] {_m_cf.group(1)}({_m_cf.group(2)})")
-         _m_step = re.search(r"\b(?:void|s32|u32|int)\s+(?:[\w]+::)?(step|step_one|exec_one|interpret_one|run_interp)\s*\(\s*CpuContext\s*&\s*(\w+)\s*\)\s*\{", _ct)
-         if _m_step and _int_hooked == 0:
+             log_patch(f"[V59.17.1-CpuFn:{os.path.basename(_cp)}] {_m_cf.group(1)}({_m_cf.group(2)})")
+         _m_step = re.search(r"\b(?:void|s32|u32|int)\s+(?:[\w]+::)?(exec_arm|exec_thumb)\s*\(\s*CpuContext\s*&\s*(\w+)(?:\s*,[^;())]*)?\)\s*\{", _ct)
+         if _m_step:
              _ca = _m_step.group(2)
-             _b7_rd = f"if (!_ip && {_ca}.which == ds::Cpu::ARM7 && _epc < 0x00003FF8u && {_ca}.nds) _ip = {_ca}{bios7_ptr_expr} + _epc;" if bios7_ptr_expr else ""
              _step_hdr = (
-                 '#include "core/nds.h"\n#include <algorithm>\n#include <cstring>\n'
                  'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_int9;\n'
                  'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_int7;\n'
                  'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_int7_pc;\n'
                  'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_int7_cnt;\n'
-                 'extern "C" __attribute__((visibility("hidden"))) unsigned g_leap_diag_swi3;\n'
              )
              _step_inj = (
                  f"\n  if ({_ca}.which == ds::Cpu::ARM9) ++g_leap_diag_int9;"
                  f" else {{ ++g_leap_diag_int7; const ds::u32 _tpc = {_ca}.hot.regs[15];"
                  f" if (_tpc == g_leap_diag_int7_pc) ++g_leap_diag_int7_cnt;"
                  f" else if (g_leap_diag_int7_cnt == 0u) {{ g_leap_diag_int7_pc = _tpc; g_leap_diag_int7_cnt = 1u; }}"
-                 f" else --g_leap_diag_int7_cnt; }}"
-                 f" if (static_cast<ds::s32>({_ca}.hot.regs[0]) > 2 && {_ca}.hot.cycle_budget > 20) {{"
-                 f" const bool _th = {_ca}.thumb();"
-                 f" const ds::u32 _epc = _th ? (({_ca}.hot.regs[15] - 4u) & ~1u) : (({_ca}.hot.regs[15] - 8u) & ~3u);"
-                 f" const ds::u8* _ip = nullptr;"
-                 f" if ((_epc & 2047u) <= (_th ? 2044u : 2040u)) {{ _ip = {_ca}.page_table.read_ptr(_epc); {_b7_rd} }}"
-                 f" if (_ip) {{"
-                 f" bool _wbl = false;"
-                 f" if (_th) {{ ds::u16 _i0, _i1; std::memcpy(&_i0, _ip, 2); std::memcpy(&_i1, _ip + 2, 2); _wbl = ((_i0 == 0x3801u || _i0 == 0x1E40u) && _i1 == 0xDCFDu); }}"
-                 f" else {{ ds::u32 _i0, _i1; std::memcpy(&_i0, _ip, 4); std::memcpy(&_i1, _ip + 4, 4); _wbl = (_i0 == 0xE2500001u && _i1 == 0xCAFFFFFDu); }}"
-                 f" if (_wbl) {{"
-                 f" const ds::s32 _fd = std::min<ds::s32>(static_cast<ds::s32>({_ca}.hot.regs[0]) - 2, ({_ca}.hot.cycle_budget - 12) >> 2);"
-                 f" if (_fd > 0) {{ {_ca}.hot.regs[0] -= static_cast<ds::u32>(_fd); {_ca}.hot.cycle_budget -= (_fd << 2); g_leap_diag_swi3 += static_cast<unsigned>(_fd); }}"
-                 f" }} }} }}\n"
+                 f" else --g_leap_diag_int7_cnt; }}\n"
              )
              _ct = _step_hdr + _ct[:_m_step.end()] + _step_inj + _ct[_m_step.end():]
              open(_cp, "w", encoding="utf-8").write(_ct)
-             _int_hooked = 1
-             log_patch(f"[V59.17-InterpHook] Hooked {_m_step.group(1)} in {_cp} for O(1) WaitByLoop + int9/int7/pc7 telemetry")
+             _int_hooked += 1
+             log_patch(f"[V59.17.1-InterpHook] Hooked {_m_step.group(1)} in {_cp} for int9/int7/pc7 telemetry")
      ioh_path = "dsperate_src/src/core/io/io.h"
      ioh_raw = open(ioh_path, "r", encoding="utf-8").read()
      ioh_new, n_ioh = re.subn(
@@ -4924,20 +4908,21 @@ jobs:
          g_leap_slice_who = -1;
        }
        struct _LeapSliceProfExit {
-         CpuContext*& run_ref;
+         Scheduler* self;
          ds::u64 t0;
          ~_LeapSliceProfExit() {
            if (__builtin_expect(t0 != 0ULL, 0)) {
              const ds::u64 t1 = leap_sched_now_us();
              if (t1 >= t0) g_leap_diag_sc_us += (t1 - t0);
              g_leap_slice_enter_us = t1;
-             g_leap_slice_who = run_ref ? ((run_ref->which == Cpu::ARM9) ? 0 : 1) : -1;
+             const CpuContext* const _rc = self->running_;
+             g_leap_slice_who = _rc ? ((_rc->which == Cpu::ARM9) ? 0 : 1) : -1;
            } else {
              g_leap_slice_enter_us = 0ULL;
              g_leap_slice_who = -1;
            }
          }
-       } _lspe{running_, _sn_t0};
+       } _lspe{this, _sn_t0};
        if (now_ != g_leap_last_slice_now) {
          g_leap_last_slice_now = now_;
          ++g_leap_diag_slices;
@@ -6891,7 +6876,7 @@ jobs:
      if(!telemetry_on||tfp)return;
      tfp=std::fopen("/tmp/dsperate_telemetry.log","w");
      if(tfp){
-     std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.17 (Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag) ===\n",tfp);
+     std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.17.1 (Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag) ===\n",tfp);
      std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:vb:gp:rb|p:d) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n",tfp);
      std::fflush(tfp); } } } extern "C"{ LEAP_HIDDEN bool leap_vr5_3d_WantHw(){ return(cfg_vr5_3d_mode==Vr53DMode::Vr5Hw3D)&&(!g_vr5_3d.attempted||g_vr5_3d.ready); }
      LEAP_HIDDEN void leap_vr5_3d_BeginSceneScope(){
@@ -6920,7 +6905,7 @@ jobs:
      g_vr5_3d.shutdown(); touch_deinit();
      if(tfp){
      std::fclose(tfp); tfp=nullptr; } } RETRO_API void retro_get_system_info(retro_system_info*info){ std::memset(info,0,sizeof*info); info->library_name="DSperate";
-     info->library_version="v4.2.0-leapstergs-unified-v59.17-vr5-native-3d"; info->valid_extensions="nds|zip"; info->need_fullpath=true; info->block_extract=true; }
+     info->library_version="v4.2.0-leapstergs-unified-v59.17.1-vr5-native-3d"; info->valid_extensions="nds|zip"; info->need_fullpath=true; info->block_extract=true; }
      RETRO_API void retro_get_system_av_info(retro_system_av_info*info){ std::memset(info,0,sizeof*info); info->geometry.base_width=info->geometry.max_width=OUT_W;
      info->geometry.base_height=info->geometry.max_height=OUT_H; info->geometry.aspect_ratio=4.0f/3.0f; info->timing.fps=NDS_FPS;
      info->timing.sample_rate=REPORT_AUD_RATE; } static void register_memory_map(){ const size_t ram=nds->bus.main_ram_size(); retro_memory_descriptor d[2]={ } ;
@@ -7550,15 +7535,15 @@ jobs:
      set(CMAKE_ASM_FLAGS_INIT "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
      set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
      TC_EOF
-     rm -rf /work/build_step59_17
-     cmake -S /work/dsperate_src -B /work/build_step59_17 -G Ninja \
+     rm -rf /work/build_step59_17_1
+     cmake -S /work/dsperate_src -B /work/build_step59_17_1 -G Ninja \
        -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
        -DCMAKE_BUILD_TYPE=Release \
        -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
        -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
        -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-       -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_17.log
-     ninja -C /work/build_step59_17 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_17.log
+       -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_17_1.log
+     ninja -C /work/build_step59_17_1 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_17_1.log
      arm-linux-gnueabi-gcc-8 -std=gnu11 \
        -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
        -pthread -fPIC -fvisibility=hidden -O2 -fno-lto -fno-builtin \
@@ -7584,10 +7569,10 @@ jobs:
        -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
        -o /work/dsperate_libretro.so \
        /tmp/libretro_leapstergs.o \
-       /work/build_step59_17/src/core/libdsperate_core.a \
+       /work/build_step59_17_1/src/core/libdsperate_core.a \
        /tmp/leap_glibc217_shim.o \
        $VER_SCRIPT -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-       -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_17.log
+       -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_17_1.log
      {
        echo ""
        echo "=== FINAL BINARY AUDIT (PRE-STRIP) ==="
@@ -7633,15 +7618,15 @@ jobs:
        arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
        echo "--- Stripped Binary Size: ---"
        ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-     } >> /work/dsperate_step59_17_audit.txt
+     } >> /work/dsperate_step59_17_1_audit.txt
      DOCKER_EOF
-  - name: Upload LeapsterGS DSperate Unified Step 59.17 (Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag) Core + Info + Audit Report
+  - name: Upload LeapsterGS DSperate Unified Step 59.17.1 (Proactive Halfword TAG_CODE Bitmap + Revert 2D Mic IdleCut/c750 + SWI3 WaitByLoop Fast-Settle + Split CPU Mic-Diag) Core + Info + Audit Report
     if: always()
     uses: actions/upload-artifact@v4
     with:
-      name: dsperate_libretro_leapstergs_unified_step59_17_vr5_native_3d
+      name: dsperate_libretro_leapstergs_unified_step59_17_1_vr5_native_3d
       path: |
         dsperate_libretro.so
         dsperate_libretro.info
-        dsperate_step59_17_audit.txt
-        build_dsperate_step59_17.log
+        dsperate_step59_17_1_audit.txt
+        build_dsperate_step59_17_1.log
