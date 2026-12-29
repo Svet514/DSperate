@@ -1,4 +1,4 @@
-name: Unified Step 59.18 (ARM7 Inline TAG_CODE Store Fast-Path + Sync Polled SPI Settle + SWI3 WaitByLoop Fold + Clean 59.18 Audio Base) - Build DSperate LeapsterGS Core
+name: Unified Step 59.18.1 (ARM7 Inline TAG_CODE Store Fast-Path + Sync Polled SPI Settle + SWI3 WaitByLoop Fold + Clean 59.18 Audio Base) - Build DSperate LeapsterGS Core
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
     branches: [ main, master ]
 
 concurrency:
-  group: dsperate-leapstergs-unified-step59-18-vr5-native-3d-${{ github.ref }}
+  group: dsperate-leapstergs-unified-step59-18-1-vr5-native-3d-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
   steps:
   - name: Clone Upstream DSperate & dsperate-lr
     run: |
-     rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_18_audit.txt build_dsperate_step59_18.log
+     rm -rf dsperate_src dsperate_lr_src dsperate_libretro.so dsperate_libretro.info dsperate_step59_18_1_audit.txt build_dsperate_step59_18_1.log
      git clone https://github.com/beebono/DSperate.git dsperate_src
      git -C dsperate_src checkout 6e87946d10732cd6d56b6399bdf4d53029086b42
      git -C dsperate_src submodule update --init --recursive --depth 1
@@ -27,7 +27,7 @@ jobs:
        git -C dsperate_src log -1 --format="%H (%ci) %s"
        echo -n "thwonp/dsperate-lr: "
        git -C dsperate_lr_src log -1 --format="%H (%ci) %s"
-     } > dsperate_step59_18_audit.txt
+     } > dsperate_step59_18_1_audit.txt
   - name: Generate dsperate_libretro.info
     run: |
      cat << 'INFO_EOF' > dsperate_libretro.info
@@ -42,7 +42,7 @@ jobs:
      database = "Nintendo - Nintendo DS|Nintendo - Nintendo DS Decrypted|Nintendo - Nintendo DS (Download Play)"
      license = "GPLv3+"
      permissions = "dynarec_optional"
-     display_version = "v4.2.0-leapstergs-unified-v59.18-vr5-native-3d"
+     display_version = "v4.2.0-leapstergs-unified-v59.18.1-vr5-native-3d"
      supports_no_game = "false"
      firmware_count = 3
      firmware0_desc = "bios9.bin (NDS ARM9 BIOS - Optional, uses FreeBIOS if absent)"
@@ -55,11 +55,11 @@ jobs:
      firmware2_path = "firmware.bin"
      firmware2_opt = "true"
      INFO_EOF
-  - name: Patch DSperate Core (Unified Step 59.18 - ARM7 Inline TAG_CODE Store Fast-Path + Sync Polled SPI Settle + SWI3 WaitByLoop Fold + Clean 59.18 Audio Base)
+  - name: Patch DSperate Core (Unified Step 59.18.1 - ARM7 Inline TAG_CODE Store Fast-Path + Sync Polled SPI Settle + SWI3 WaitByLoop Fold + Clean 59.18 Audio Base)
     run: |
      python3 - << 'PYEOF'
      import os, re
-     audit = open("dsperate_step59_18_audit.txt", "a", encoding="utf-8")
+     audit = open("dsperate_step59_18_1_audit.txt", "a", encoding="utf-8")
      def log_patch(msg):
          print(msg)
          audit.write(msg + "\n")
@@ -1714,7 +1714,8 @@ jobs:
      _, jst32_close = span_block(rt_raw, m_jst32.end())
      fast_jit_helpers = '''extern "C" u32 jit_h_tag_code_notify(CpuContext* cpu, u8* host, u32 len) {
        const unsigned k0 = g_leap_smc_kills;
-       cpu->page_table.code_written(host, len);
+       (void)cpu;
+       mem::code_written(host, len);
        return (g_leap_smc_kills != k0) ? 1u : 0u;
      }
      extern "C" void jit_h_gx_port32(CpuContext* cpu, u32 addr, u32 v) {
@@ -6740,7 +6741,7 @@ jobs:
      if(!telemetry_on||tfp)return;
      tfp=std::fopen("/tmp/dsperate_telemetry.log","w");
      if(tfp){
-     std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.18 (ARM7 Inline TAG_CODE Store Fast-Path + Sync Polled SPI Settle + SWI3 WaitByLoop Fold + Clean 59.18 Audio Base) ===\n",tfp);
+     std::fputs("=== DSperate v4.2.0 LeapsterGS Unified Step 59.18.1 (ARM7 Inline TAG_CODE Store Fast-Path + Sync Polled SPI Settle + SWI3 WaitByLoop Fold + Clean 59.18 Audio Base) ===\n",tfp);
      std::fputs("sec | wall | emu_ms | fps | r/skp | gx(c:sk:hy) | debt | cfg(gov:tm:c9:c7:fs) | view  | blt:vcb | vr5(m:vb:gp:rb|p:d) | slc:xit | dma(f:g:i:p)   | ms(cp:dm:gx:r3:2d) | u9:u7   | jit(tx:rv:cc:cw:fm) | io(f:r:w)     | aud(ms:oc:g) | rss_kb | touch\n",tfp);
      std::fflush(tfp); } } } extern "C"{ LEAP_HIDDEN bool leap_vr5_3d_WantHw(){ return(cfg_vr5_3d_mode==Vr53DMode::Vr5Hw3D)&&(!g_vr5_3d.attempted||g_vr5_3d.ready); }
      LEAP_HIDDEN void leap_vr5_3d_BeginSceneScope(){
@@ -6769,7 +6770,7 @@ jobs:
      g_vr5_3d.shutdown(); touch_deinit();
      if(tfp){
      std::fclose(tfp); tfp=nullptr; } } RETRO_API void retro_get_system_info(retro_system_info*info){ std::memset(info,0,sizeof*info); info->library_name="DSperate";
-     info->library_version="v4.2.0-leapstergs-unified-v59.18-vr5-native-3d"; info->valid_extensions="nds|zip"; info->need_fullpath=true; info->block_extract=true; }
+     info->library_version="v4.2.0-leapstergs-unified-v59.18.1-vr5-native-3d"; info->valid_extensions="nds|zip"; info->need_fullpath=true; info->block_extract=true; }
      RETRO_API void retro_get_system_av_info(retro_system_av_info*info){ std::memset(info,0,sizeof*info); info->geometry.base_width=info->geometry.max_width=OUT_W;
      info->geometry.base_height=info->geometry.max_height=OUT_H; info->geometry.aspect_ratio=4.0f/3.0f; info->timing.fps=NDS_FPS;
      info->timing.sample_rate=REPORT_AUD_RATE; } static void register_memory_map(){ const size_t ram=nds->bus.main_ram_size(); retro_memory_descriptor d[2]={ } ;
@@ -7394,15 +7395,15 @@ jobs:
      set(CMAKE_ASM_FLAGS_INIT "-mcpu=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm -fPIC")
      set(CMAKE_EXE_LINKER_FLAGS_INIT "-pthread -static-libstdc++ -static-libgcc")
      TC_EOF
-     rm -rf /work/build_step59_18
-     cmake -S /work/dsperate_src -B /work/build_step59_18 -G Ninja \
+     rm -rf /work/build_step59_18_1
+     cmake -S /work/dsperate_src -B /work/build_step59_18_1 -G Ninja \
        -DCMAKE_TOOLCHAIN_FILE=/tmp/cortexa9_softfp.cmake \
        -DCMAKE_BUILD_TYPE=Release \
        -DDSPERATE_JIT=ON -DDSPERATE_NEON=OFF -DDSPERATE_TUNE="" \
        -DDSPERATE_SDL=OFF -DDSPERATE_WAYLAND=OFF -DDSPERATE_TESTS=OFF \
        -DDSPERATE_CHEEVOS=OFF -DDSPERATE_GLES=OFF -DDSPERATE_VULKAN=OFF \
-       -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_18.log
-     ninja -C /work/build_step59_18 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_18.log
+       -DDSPERATE_NET=OFF -DDSPERATE_HEADLESS=OFF 2>&1 | tee /work/build_dsperate_step59_18_1.log
+     ninja -C /work/build_step59_18_1 dsperate_core -v 2>&1 | tee -a /work/build_dsperate_step59_18_1.log
      arm-linux-gnueabi-gcc-8 -std=gnu11 \
        -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=softfp -marm \
        -pthread -fPIC -fvisibility=hidden -O2 -fno-lto -fno-builtin \
@@ -7428,10 +7429,10 @@ jobs:
        -flto -pthread -fPIC -fvisibility=hidden -O3 -shared -Wl,--gc-sections \
        -o /work/dsperate_libretro.so \
        /tmp/libretro_leapstergs.o \
-       /work/build_step59_18/src/core/libdsperate_core.a \
+       /work/build_step59_18_1/src/core/libdsperate_core.a \
        /tmp/leap_glibc217_shim.o \
        $VER_SCRIPT -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-Bsymbolic-functions \
-       -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_18.log
+       -static-libstdc++ -static-libgcc -lstdc++fs -lpthread -lm -ldl 2>&1 | tee -a /work/build_dsperate_step59_18_1.log
      {
        echo ""
        echo "=== FINAL BINARY AUDIT (PRE-STRIP) ==="
@@ -7477,15 +7478,15 @@ jobs:
        arm-linux-gnueabi-strip --strip-unneeded /work/dsperate_libretro.so
        echo "--- Stripped Binary Size: ---"
        ls -lh /work/dsperate_libretro.so /work/dsperate_libretro.info
-     } >> /work/dsperate_step59_18_audit.txt
+     } >> /work/dsperate_step59_18_1_audit.txt
      DOCKER_EOF
-  - name: Upload LeapsterGS DSperate Unified Step 59.18 (ARM7 Inline TAG_CODE Store Fast-Path + Sync Polled SPI Settle + SWI3 WaitByLoop Fold + Clean 59.18 Audio Base) Core + Info + Audit Report
+  - name: Upload LeapsterGS DSperate Unified Step 59.18.1 (ARM7 Inline TAG_CODE Store Fast-Path + Sync Polled SPI Settle + SWI3 WaitByLoop Fold + Clean 59.18 Audio Base) Core + Info + Audit Report
     if: always()
     uses: actions/upload-artifact@v4
     with:
-      name: dsperate_libretro_leapstergs_unified_step59_18_vr5_native_3d
+      name: dsperate_libretro_leapstergs_unified_step59_18_1_vr5_native_3d
       path: |
         dsperate_libretro.so
         dsperate_libretro.info
-        dsperate_step59_18_audit.txt
-        build_dsperate_step59_18.log
+        dsperate_step59_18_1_audit.txt
+        build_dsperate_step59_18_1.log
